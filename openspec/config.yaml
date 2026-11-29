@@ -1,0 +1,60 @@
+schema: spec-driven
+
+context: |
+  Producto: Enfoca, gestor web de fotografías personales (TFM, presupuesto total de 30 horas).
+  Idioma de los artefactos: español. Identificadores, rutas y código en inglés.
+
+  Stack:
+    - Backend: Go 1.23+, chi, database/sql + go-sql-driver/mysql + sqlc (motor mysql), golang-migrate,
+      argon2id (golang.org/x/crypto/argon2), disintegration/imaging, rwcarlsen/goexif, log/slog, SMTP (net/smtp).
+    - Frontend: JavaScript, React 18 + Vite, React Router, TanStack Query, Tailwind CSS.
+    - Base de datos: MySQL 8.4 LTS (InnoDB, utf8mb4; IDs BINARY(16); DATETIME(6) en UTC;
+      collation utf8mb4_0900_as_ci para nombres). Sin RETURNING ni ON DELETE SET NULL en FKs compuestas.
+      Ficheros en disco local (volumen Docker), detrás de una interfaz Storage.
+    - Desarrollo: Docker Compose (mysql, mailpit, backend, frontend; perfil test con mysql-test y e2e), Makefile, GitHub Actions.
+
+  Entorno: TODO se ejecuta en Docker, tanto el desarrollo como las pruebas (unitarias, integración, e2e) y la CI.
+  En la máquina solo se necesitan Docker, Docker Compose y make. Cualquier tarea que requiera una herramienta
+  (go, node, mysql, migrate, sqlc, linters) se lanza con `docker compose run` a través del Makefile.
+    - IA (opcional): API de Claude vía github.com/anthropics/anthropic-sdk-go/v2.
+
+  Principios de seguridad (no negociables, aplican a todo change):
+    1. Aislamiento total entre usuarios: cada usuario solo ve y modifica lo que él ha creado.
+       El propietario se obtiene SIEMPRE de la sesión, nunca del cuerpo, la query o la ruta.
+    2. Un recurso ajeno se trata exactamente igual que uno inexistente: 404, mismo cuerpo.
+    3. Sesión con cookie opaca HttpOnly + Secure + SameSite=Lax; en BD solo el hash SHA-256 del token.
+       No se usa JWT ni se guarda ningún token en localStorage/sessionStorage.
+    4. Las imágenes nunca se sirven como estáticos públicos: solo vía endpoint autenticado con
+       comprobación de propietario y Cache-Control: private, no-store.
+    5. Sin enumeración de cuentas: registro, reenvío de verificación y recuperación responden igual
+       exista o no el email.
+    6. Nunca se registran en logs contraseñas, tokens, cookies ni contenido de imágenes.
+
+  Convenciones de API:
+    - Prefijo /api/v1, JSON, fechas ISO-8601 UTC, IDs UUID (v7, en texto canónico en la API).
+    - Errores: {"error": {"code": "<snake_case>", "message": "<texto para humanos>", "fields": [{"field": "...", "rule": "..."}]}}
+    - 401 sin sesión válida, 404 recurso inexistente o ajeno, 422 validación, 429 límite de frecuencia, 413 tamaño.
+
+rules:
+  proposal:
+    - "Incluir siempre una sección ## Non-goals con lo que queda fuera de alcance de forma explícita."
+    - "Indicar la estimación de horas del change y cómo encaja en el presupuesto total de 30 h."
+  specs:
+    - "Todo requisito que lea o modifique datos de usuario lleva al menos un Scenario donde otro usuario lo intenta y recibe 404."
+    - "Los límites se expresan con números concretos (tamaños, longitudes, plazos), nunca con 'razonable' o 'grande'."
+  design:
+    - "Si el change toca el esquema, incluir una sección ## Modelo de datos con tablas, columnas, índices y claves foráneas (todas las tablas de usuario con owner_id NOT NULL e índice)."
+    - "Toda tabla tiene id BINARY(16) con UUIDv7 (ordenado por tiempo, generado en Go) como clave primaria, sin AUTO_INCREMENT ni PK compuestas (la unicidad combinada va en un UNIQUE). Todas las referencias son UUID."
+    - "Toda tabla tiene created_at y updated_at DATETIME(6) NOT NULL en UTC (DEFAULT CURRENT_TIMESTAMP(6), updated_at con ON UPDATE CURRENT_TIMESTAMP(6))."
+    - "Las columnas con un conjunto cerrado de valores son ENUM."
+    - "Nombres de tablas y columnas descriptivos, en snake_case y sin abreviaturas (<entidad>_id, is_<bool>, <evento>_at)."
+    - "Índice en: la clave primaria, toda columna *_id (como parte de un índice que permita buscar por ella, empezando por owner_id en tablas de usuario), toda columna ENUM y toda columna por la que se filtra, ordena, busca o purga. Nomenclatura uq_/idx_/fk_/chk_<tabla>_<columnas>."
+    - "Tablas de usuario con UNIQUE (owner_id, id) y FK compuestas entre ellas con el propietario primero: (owner_id, x_id) -> x(owner_id, id). Acciones ON DELETE siempre explícitas."
+    - "Las reglas de la spec que dependen solo de la fila (longitudes, rangos, formatos, coherencia de fechas) se repiten como CHECK; las comparaciones de mayúsculas con COLLATE utf8mb4_bin."
+    - "Tipo más pequeño que cubra el límite de la spec; nada de VARCHAR genéricos ni FLOAT para importes; hashes en ascii_bin o BINARY."
+    - "No guardar datos derivados de la configuración (p. ej. is_blurry): se calculan al consultar. Contadores solo si COUNT/SUM sobre índice no basta."
+    - "Toda comprobación de límite (cuotas, máximos) se hace en una transacción con SELECT ... FOR UPDATE sobre la fila del propietario."
+    - "Datos personales con fecha de retención y purga periódica indexada."
+    - "Contraseñas con argon2id y tokens con SHA-256: ningún secreto se guarda en claro ni con cifrado reversible."
+  tasks:
+    - "Agrupar por Base de datos, Backend, Frontend y Calidad; cada tarea con su estimación (máx. 2 h) entre corchetes."
