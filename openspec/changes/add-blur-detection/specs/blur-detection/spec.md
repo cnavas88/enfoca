@@ -37,14 +37,9 @@ El detalle (`GET /api/v1/photos/{id}`) y cada elemento de la galería SHALL incl
 - **WHEN** Ada pide el detalle de una foto suya marcada como borrosa
 - **THEN** la respuesta incluye `"isBlurry": true` y su `blurScore`
 
-#### Scenario: Detalle ajeno
-
-- **WHEN** Bruno pide el detalle de esa foto de Ada
-- **THEN** la respuesta es `404` y no se revela su puntuación
-
 ### Requirement: Filtro de fotos borrosas en la galería
 
-El sistema SHALL admitir el parámetro `blurry=true` en `GET /api/v1/photos` para devolver solo las fotos del usuario con `isBlurry: true`, combinable con `folder` y `tags` y con la misma paginación y orden. Cualquier otro valor de `blurry` SHALL responder `422`.
+El sistema SHALL admitir el parámetro `blurry=true` en `GET /api/v1/photos` para devolver solo las fotos del usuario con `isBlurry: true`, combinable con `folder` y `tags` y con la misma paginación y orden (es un filtro más sobre la consulta normal de la galería). Cualquier otro valor de `blurry` SHALL responder `422`.
 
 #### Scenario: Filtro de borrosas
 
@@ -70,11 +65,6 @@ El sistema SHALL admitir el parámetro `sort=sharpness` en `GET /api/v1/photos` 
 - **WHEN** se llama a `GET /api/v1/photos?sort=random`
 - **THEN** la respuesta es `422` con `{"field": "sort", "rule": "enum"}`
 
-#### Scenario: Ordenar sobre una carpeta ajena
-
-- **WHEN** Bruno llama a `GET /api/v1/photos?folder=<id de una carpeta de Ada>&sort=sharpness`
-- **THEN** la respuesta es `404` y no recibe ninguna foto de Ada
-
 ### Requirement: Revisión y borrado en bloque desde el frontend
 
 El frontend SHALL mostrar la entrada "Borrosas (n)" en la barra lateral, un distintivo visible en las miniaturas con `isBlurry: true` y, en la vista de borrosas, la acción "Seleccionar todas" que permita borrarlas con el borrado en bloque existente tras una confirmación. El sistema SHALL NOT borrar nunca una foto borrosa sin una acción explícita del usuario.
@@ -83,12 +73,3 @@ El frontend SHALL mostrar la entrada "Borrosas (n)" en la barra lateral, un dist
 
 - **WHEN** Ada abre "Borrosas", pulsa "Seleccionar todas", desmarca 2 que quiere conservar y confirma el borrado
 - **THEN** se borran las demás fotos seleccionadas y las 2 desmarcadas siguen en su biblioteca
-
-### Requirement: Cálculo para fotos ya existentes
-
-El sistema SHALL ofrecer el comando `enfoca backfill-blur` que calcule la puntuación de todas las fotos con `blurScore` nulo, en lotes de 100, pudiendo interrumpirse y reanudarse sin repetir trabajo.
-
-#### Scenario: Backfill reanudable
-
-- **WHEN** se ejecuta el backfill sobre 500 fotos sin puntuación y se interrumpe tras 300
-- **THEN** al volver a ejecutarlo solo procesa las 200 restantes

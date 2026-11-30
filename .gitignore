@@ -32,3 +32,11 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Harness TDD: estado de la sesión e informes locales
+.tdd/
+reports/tdd/
+
+# Cachés de las herramientas en Docker y dependencias del frontend
+.cache/
+node_modules/

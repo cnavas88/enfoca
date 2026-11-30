@@ -42,15 +42,6 @@ El sistema SHALL determinar el tipo de cada fichero por su contenido (firma de b
 - **WHEN** se sube un JPEG de 16 MB
 - **THEN** el resultado de ese fichero es `rejected` con `code: "file_too_large"`
 
-### Requirement: Cuota por usuario
-
-El sistema SHALL limitar a cada usuario a 2.000 fotos y 2 GB de originales en total. Un fichero que haría superar cualquiera de los dos límites SHALL rechazarse con `code: "quota_exceeded"`, y los ficheros de la misma petición que sí caben SHALL guardarse.
-
-#### Scenario: Cuota casi llena
-
-- **WHEN** Ada tiene 1.999 fotos y sube 3 fotos válidas
-- **THEN** la primera se guarda y las otras dos se rechazan con `code: "quota_exceeded"`
-
 ### Requirement: Miniatura y metadatos sin datos sensibles
 
 Por cada foto aceptada, el sistema SHALL generar una miniatura JPEG cuyo lado largo mida 400 px (o el original si es menor), recodificada y sin metadatos. De los metadatos EXIF solo SHALL extraer la fecha de captura (`DateTimeOriginal`) y la orientación (aplicada a la miniatura). El sistema SHALL NOT guardar en BD ni devolver en la API coordenadas GPS ni ningún otro dato EXIF. Si la foto no trae fecha de captura, `takenAt` SHALL ser `null`.
@@ -93,11 +84,6 @@ El sistema SHALL devolver con `GET /api/v1/photos/{id}` el detalle de una foto p
 - **WHEN** Ada pide el detalle de una foto suya en la carpeta Viajes con la etiqueta playa
 - **THEN** la respuesta es `200` con todos los campos, `folder: {"id": ..., "name": "Viajes"}` y `tags: [{"id": ..., "name": "playa"}]`
 
-#### Scenario: Detalle ajeno
-
-- **WHEN** Bruno pide el detalle de esa foto de Ada
-- **THEN** la respuesta es `404`
-
 ### Requirement: Descarga del original y de la miniatura
 
 El sistema SHALL servir el fichero original con `GET /api/v1/photos/{id}/original` y la miniatura con `GET /api/v1/photos/{id}/thumbnail`, solo a su propietario, con el `Content-Type` del tipo validado en la subida y un `Content-Disposition` con el nombre original saneado (sin rutas, comillas ni caracteres de control).
@@ -107,11 +93,6 @@ El sistema SHALL servir el fichero original con `GET /api/v1/photos/{id}/origina
 - **WHEN** Ada descarga el original de su foto `vacaciones 2025.jpg`
 - **THEN** la respuesta es `200`, `Content-Type: image/jpeg`, el cuerpo es idéntico byte a byte al fichero subido y `Content-Disposition` contiene `vacaciones 2025.jpg`
 
-#### Scenario: Descarga ajena
-
-- **WHEN** Bruno intenta descargar el original o la miniatura de esa foto
-- **THEN** ambas respuestas son `404`
-
 ### Requirement: Borrado de fotos
 
 El sistema SHALL borrar una foto propia con `DELETE /api/v1/photos/{id}` y varias con `POST /api/v1/photos/bulk-delete` y `{"ids": [...]}` (entre 1 y 100 IDs), respondiendo `204`. Borrar una foto SHALL eliminar su registro, sus asociaciones con etiquetas, su fichero original y su miniatura del almacenamiento. El borrado es definitivo (no hay papelera).
@@ -120,11 +101,6 @@ El sistema SHALL borrar una foto propia con `DELETE /api/v1/photos/{id}` y varia
 
 - **WHEN** Ada borra una foto suya
 - **THEN** la respuesta es `204`, la foto deja de aparecer en la galería, su detalle responde `404` y sus dos ficheros ya no existen en disco
-
-#### Scenario: Borrado de una foto ajena
-
-- **WHEN** Bruno llama a `DELETE /api/v1/photos/{id}` con una foto de Ada
-- **THEN** la respuesta es `404` y la foto de Ada y sus ficheros siguen existiendo
 
 #### Scenario: Borrado en bloque válido
 

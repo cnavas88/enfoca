@@ -5,13 +5,13 @@ context: |
   Idioma de los artefactos: español. Identificadores, rutas y código en inglés.
 
   Stack:
-    - Backend: Go 1.23+, chi, database/sql + go-sql-driver/mysql + sqlc (motor mysql), golang-migrate,
-      argon2id (golang.org/x/crypto/argon2), disintegration/imaging, rwcarlsen/goexif, log/slog, SMTP (net/smtp).
+    - Backend: Go 1.23+ con arquitectura hexagonal (domain, app, ports, adapters; ver AGENTS.md), gorilla/mux, database/sql + go-sql-driver/mysql + sqlc (motor mysql), golang-migrate,
+      argon2id (golang.org/x/crypto/argon2), disintegration/imaging, rwcarlsen/goexif, log/slog.
     - Frontend: JavaScript, React 18 + Vite, React Router, TanStack Query, Tailwind CSS.
     - Base de datos: MySQL 8.4 LTS (InnoDB, utf8mb4; IDs BINARY(16); DATETIME(6) en UTC;
       collation utf8mb4_0900_as_ci para nombres). Sin RETURNING ni ON DELETE SET NULL en FKs compuestas.
       Ficheros en disco local (volumen Docker), detrás de una interfaz Storage.
-    - Desarrollo: Docker Compose (mysql, mailpit, backend, frontend; perfil test con mysql-test y e2e), Makefile, GitHub Actions.
+    - Desarrollo: Docker Compose (mysql, backend, frontend; perfil test con mysql-test y e2e), Makefile, GitHub Actions.
 
   Entorno: TODO se ejecuta en Docker, tanto el desarrollo como las pruebas (unitarias, integración, e2e) y la CI.
   En la máquina solo se necesitan Docker, Docker Compose y make. Cualquier tarea que requiera una herramienta
@@ -24,23 +24,30 @@ context: |
     2. Un recurso ajeno se trata exactamente igual que uno inexistente: 404, mismo cuerpo.
     3. Sesión con cookie opaca HttpOnly + Secure + SameSite=Lax; en BD solo el hash SHA-256 del token.
        No se usa JWT ni se guarda ningún token en localStorage/sessionStorage.
+       Solo en desarrollo y pruebas (HTTP sin TLS) se puede quitar Secure con COOKIE_SECURE=false.
     4. Las imágenes nunca se sirven como estáticos públicos: solo vía endpoint autenticado con
-       comprobación de propietario y Cache-Control: private, no-store.
-    5. Sin enumeración de cuentas: registro, reenvío de verificación y recuperación responden igual
-       exista o no el email.
-    6. Nunca se registran en logs contraseñas, tokens, cookies ni contenido de imágenes.
+       comprobación de propietario. Original con Cache-Control: private, no-store; miniatura con
+       Cache-Control: private, max-age=86400 (solo la caché del navegador, nunca proxies compartidos).
+    5. Nunca se registran en logs contraseñas, tokens, cookies ni contenido de imágenes.
+
+  Metodología: TDD guiado por escenarios (skill /tdd, AGENTS.md). Cada test cita su escenario con
+  `// Scenario: <capability> / <título>`; `make trace` lo comprueba. Sin escenario no hay test, y sin test en rojo no hay código.
 
   Convenciones de API:
-    - Prefijo /api/v1, JSON, fechas ISO-8601 UTC, IDs UUID (v7, en texto canónico en la API).
+    - Todo es JSON (peticiones, respuestas y errores), salvo la subida de fotos (multipart/form-data, con respuesta JSON)
+      y la entrega de original/miniatura (bytes de imagen). DTO explícitos: nunca se serializan entidades de dominio.
+    - El backend valida siempre; el frontend hace validaciones previas solo para la experiencia de usuario.
+    - Prefijo /api/v1, fechas ISO-8601 UTC, IDs UUID (v7, en texto canónico en la API).
     - Errores: {"error": {"code": "<snake_case>", "message": "<texto para humanos>", "fields": [{"field": "...", "rule": "..."}]}}
-    - 401 sin sesión válida, 404 recurso inexistente o ajeno, 422 validación, 429 límite de frecuencia, 413 tamaño.
+    - 401 sin sesión válida (unauthenticated), 404 recurso inexistente o ajeno (not_found), 422 validación
+      (validation_failed, con fields; o un código propio como too_many_files), 429 límite de frecuencia, 413 tamaño.
 
 rules:
   proposal:
     - "Incluir siempre una sección ## Non-goals con lo que queda fuera de alcance de forma explícita."
     - "Indicar la estimación de horas del change y cómo encaja en el presupuesto total de 30 h."
   specs:
-    - "Todo requisito que lea o modifique datos de usuario lleva al menos un Scenario donde otro usuario lo intenta y recibe 404."
+    - "El 404 ante recursos ajenos se define una sola vez en access-control y lo verifica la suite de aislamiento A/B en cada endpoint. Las demás specs solo añaden un escenario de otro usuario si aporta algo propio (p. ej. nombres iguales en dos usuarios)."
     - "Los límites se expresan con números concretos (tamaños, longitudes, plazos), nunca con 'razonable' o 'grande'."
   design:
     - "Si el change toca el esquema, incluir una sección ## Modelo de datos con tablas, columnas, índices y claves foráneas (todas las tablas de usuario con owner_id NOT NULL e índice)."
@@ -53,8 +60,8 @@ rules:
     - "Las reglas de la spec que dependen solo de la fila (longitudes, rangos, formatos, coherencia de fechas) se repiten como CHECK; las comparaciones de mayúsculas con COLLATE utf8mb4_bin."
     - "Tipo más pequeño que cubra el límite de la spec; nada de VARCHAR genéricos ni FLOAT para importes; hashes en ascii_bin o BINARY."
     - "No guardar datos derivados de la configuración (p. ej. is_blurry): se calculan al consultar. Contadores solo si COUNT/SUM sobre índice no basta."
-    - "Toda comprobación de límite (cuotas, máximos) se hace en una transacción con SELECT ... FOR UPDATE sobre la fila del propietario."
-    - "Datos personales con fecha de retención y purga periódica indexada."
+    - "Minimización: no guardar datos personales que no hagan falta (ni IP ni user agent); los datos temporales, como las sesiones caducadas, se borran."
     - "Contraseñas con argon2id y tokens con SHA-256: ningún secreto se guarda en claro ni con cifrado reversible."
   tasks:
     - "Agrupar por Base de datos, Backend, Frontend y Calidad; cada tarea con su estimación (máx. 2 h) entre corchetes."
+    - "Toda tarea de código se hace con el ciclo /tdd: sus tests citan los escenarios que cubren y su estimación incluye los tests. No hay tareas aparte de «escribir tests»."

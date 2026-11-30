@@ -6,17 +6,17 @@ Permite al usuario ordenar sus fotos en carpetas ("Viajes", "Familia", "Trabajo"
 
 ### Requirement: Crear una carpeta
 
-El sistema SHALL crear una carpeta con `POST /api/v1/folders` y `{"name"}`, respondiendo `201` con `{id, name, photoCount: 0, createdAt}`. El nombre SHALL quedar sin espacios en los extremos, tener entre 1 y 60 caracteres y no contener `/`, `\` ni caracteres de control; si no, `422` con `{"field": "name", "rule": "folder_name"}`. Cada usuario SHALL tener como máximo 100 carpetas (`422`, `code: "too_many_folders"`).
+El sistema SHALL crear una carpeta con `POST /api/v1/folders` y `{"name"}`, respondiendo `201` con `{id, name, photoCount: 0, createdAt}`. El nombre SHALL quedar sin espacios en los extremos, tener entre 1 y 60 caracteres y no contener `/`, `\` ni caracteres de control; si no, `422` con `{"field": "name", "rule": "folder_name"}`.
 
 #### Scenario: Creación correcta
 
 - **WHEN** Ada crea la carpeta `"  Viajes "`
 - **THEN** la respuesta es `201` con `name: "Viajes"` y `photoCount: 0`
 
-#### Scenario: Límite de carpetas
+#### Scenario: Nombre inválido
 
-- **WHEN** Ada tiene 100 carpetas e intenta crear otra
-- **THEN** la respuesta es `422` con `code: "too_many_folders"`
+- **WHEN** Ada intenta crear la carpeta `"Viajes/2025"`
+- **THEN** la respuesta es `422` con `{"field": "name", "rule": "folder_name"}`
 
 ### Requirement: Nombres únicos por usuario
 
@@ -50,11 +50,6 @@ El sistema SHALL renombrar una carpeta propia con `PATCH /api/v1/folders/{id}` y
 - **WHEN** Ada renombra `Viajes` a `Viajes 2025`
 - **THEN** la respuesta es `200` con el nombre nuevo y las fotos siguen en ella
 
-#### Scenario: Renombrar una carpeta ajena
-
-- **WHEN** Bruno intenta renombrar la carpeta `Viajes` de Ada
-- **THEN** la respuesta es `404` y el nombre no cambia
-
 ### Requirement: Borrar una carpeta sin perder fotos
 
 El sistema SHALL borrar una carpeta propia con `DELETE /api/v1/folders/{id}`, respondiendo `204`. Las fotos que contenía SHALL pasar a estar sin carpeta y SHALL NOT borrarse. Una carpeta ajena o inexistente SHALL responder `404`.
@@ -77,11 +72,6 @@ El sistema SHALL mover fotos con `POST /api/v1/photos/move` y `{"photoIds": [...
 
 - **WHEN** Ada mueve 2 fotos con `folderId: null`
 - **THEN** las 2 fotos quedan sin carpeta
-
-#### Scenario: Mover a una carpeta ajena
-
-- **WHEN** Bruno intenta mover sus fotos a la carpeta `Viajes` de Ada
-- **THEN** la respuesta es `404` y las fotos de Bruno no cambian de carpeta
 
 ### Requirement: Carpetas en el frontend
 

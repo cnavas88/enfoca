@@ -17,11 +17,11 @@
 3. Convolucionar con el kernel Laplaciano 3×3 `[[0,1,0],[1,-4,1],[0,1,0]]`.
 4. La puntuación es la varianza de la respuesta. Bordes nítidos dan valores altos; una imagen borrosa tiene pocos bordes y la varianza es baja.
 
-Se implementa en un paquete propio `internal/blur` con la librería estándar `image`, unas 40 líneas.
+Se implementa en el adaptador de imágenes (`internal/adapters/imaging`, que ya decodifica la foto en la subida) con la librería estándar `image`, unas 40 líneas. El caso de uso de subida lo usa a través del port `ImageProcessor`.
 
 ### Umbral configurable
 
-`BLUR_THRESHOLD`, por defecto **100** (valor habitual en la literatura para imágenes normalizadas a este tamaño). `isBlurry = blur_score < threshold` se calcula en la consulta y **no se guarda**. Guardarlo sería un dato derivado de la configuración: si alguien cambiara el umbral sin recalcular, la BD quedaría inconsistente en silencio. El filtro `blurry=true` es `WHERE owner_id = ? AND blur_score < ?`, un rango sobre el mismo índice `(owner_id, blur_score, id)` del orden por nitidez. Como las borrosas de un usuario son pocas (de 2.000 fotos como mucho), reordenarlas por fecha en memoria cuesta poco.
+`BLUR_THRESHOLD`, por defecto **100** (valor habitual en la literatura para imágenes normalizadas a este tamaño). `isBlurry = blur_score < threshold` se calcula en la consulta y **no se guarda**. Guardarlo sería un dato derivado de la configuración: si alguien cambiara el umbral sin recalcular, la BD quedaría inconsistente en silencio. El filtro `blurry=true` es solo un `AND blur_score < ?` añadido a la consulta normal de la galería: mismo orden por fecha, mismo índice y mismo cursor. No necesita índice propio, porque las fotos de un usuario a la escala del TFM se filtran en milisegundos.
 
 ### Orden por nitidez
 
@@ -38,7 +38,7 @@ Sigue las convenciones del modelo de datos de `add-photo-library-core`. No hay t
 | Tabla | Cambio |
 |---|---|
 | `photos` | `blur_score DOUBLE NULL`: varianza del Laplaciano, más alto = más nítida. Es una medida estadística, por eso `DOUBLE`. `CHECK (blur_score IS NULL OR blur_score >= 0)`. |
-| índice | `idx_photos_owner_blur_score (owner_id, blur_score, id)`: sirve al orden por nitidez y al filtro de borrosas. |
+| índice | `idx_photos_owner_blur_score (owner_id, blur_score, id)`: sirve al orden por nitidez. |
 
 No hay columna `is_blurry`: es un dato derivado del umbral (ver "Umbral configurable").
 
@@ -65,4 +65,4 @@ Reversible sin pérdida para el resto de datos.
 
 ## Migration Plan
 
-Aplicar `0002_blur` (`make migrate`) y ejecutar una vez el backfill dentro del contenedor: `docker compose run --rm backend enfoca backfill-blur`. El comando procesa en lotes de 100 fotos y solo las que tienen `blur_score IS NULL` (es reanudable).
+Aplicar `0002_blur` (`make migrate`). No hace falta recalcular fotos anteriores: el proyecto es nuevo y este change se implementa antes de tener datos reales. Si quedara alguna foto con `blur_score` nulo, simplemente no aparece como borrosa y va al final del orden por nitidez.

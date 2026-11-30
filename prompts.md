@@ -67,6 +67,12 @@ _Resultado:_ tablas de stack de backend, frontend, base de datos, IA e infraestr
 
 **Prompt 2:**
 
+```
+Las openspec ya estan muy bien. Ahora vamos con el Harness y la arquitectura. Quiero que todo sea en comunicacion con JSON entre frontend y backend. El backend es quien tiene el control de todo, pero el frontal tambien hace validaciones previsar (backend siempre tiene que ahcer validaciones). El backend en golang va a usar mux y se va a estructurar con arquitectura hexagonal. El funcionamiento siempre va a ser TDD, es decir, ya tenemos las specs, pero siempre que se pida alguna creacion de codigo, primero tiene que revisar si hay tests. Si hay tests, se tienen que ejecutar y que salgan en verde, si salen en rojo, mostrar un documento con lo que ha pasado. En el caso de que pasen en verde se puede empezar el desarrollo. En el caso de que no haya tests, antes de hacer nada, primero se tienen que hacer los tests y pasar en verde. No cualquier testsm, y no cualquier verde, 1 test tiene que estar asociado a un escenario, si falta el escenario se tiene que proponer (codigo por delante de la spec). Una vez se tiene el test pasando el verde se tiene que crear el codigo y volver a pasar la suite de tests, que a no ser que sea un refactor, debera de fallar el test. Crea el harness adeacuado para esto y el AGENTS.md con las especificacion de arquitectura. AL trabajar con iamgenes de gente la seguridad es importante y en el frontal no se pueden exponer fotos o datos de otros usuarios.
+```
+
+_Decisiones tomadas en la conversación:_ ciclo TDD clásico (suite de partida en verde → test del escenario en rojo → código → verde → refactor); router `gorilla/mux` en un backend hexagonal; todo en JSON salvo la subida multipart y la entrega de imágenes. _Resultado:_ `AGENTS.md` (arquitectura hexagonal, contrato JSON, seguridad del frontend y flujo TDD), `CLAUDE.md`, la skill `/tdd` y hooks de Claude Code que bloquean editar código de producción sin un test en rojo en la sesión. Los scripts del ciclo (`make tdd-*`, trazabilidad test ↔ escenario, informes y CI) se llegaron a construir y probar, pero se retiraron para que la Entrega 1 tenga 0 % de código (ver Prompt 1 de la sección 4): quedan descritos como contrato en `AGENTS.md` y son la tarea 1.0 del core.
+
 **Prompt 3:**
 
 ### **2.3. Descripción de alto nivel del proyecto y estructura de ficheros**
@@ -93,13 +99,21 @@ Utiliza mysql para la base de datos ya que me siento mas comodo y tambien añade
 
 _Resultado:_ PostgreSQL → MySQL 8.4 en el README, en `openspec/config.yaml` y en el diseño de los 3 changes (tipos `BINARY(16)` y `DATETIME(6)`, collation `utf8mb4_0900_as_ci`, alternativas a `RETURNING` y a `ON DELETE SET NULL` en claves compuestas). Se añade el requisito de que todo, incluidas las pruebas, se ejecute en Docker (servicios de `compose.yaml`, `Makefile` y CI).
 
-**Prompt 2:**
+**Prompt 2:** el mismo que el Prompt 1 de la sección 4.
+
+_Resultado:_ propuesta de despliegue en una VPS con Docker Compose, Caddy (TLS automático y mismo origen para SPA y API), imágenes en GitHub Container Registry, despliegue por etiqueta desde GitHub Actions, migraciones al arrancar y copias de seguridad diarias.
 
 **Prompt 3:**
 
 ### **2.5. Seguridad**
 
 **Prompt 1:**
+
+```
+Despues de haber revisado toda la especificacion, es tu turno, para mi esta muy bien, pero buscame limites, escenarios repetidos, partes que se puedan mejorar, todo desde el punto de vista simple, no hay que complicar el proyecto, es mas, creo que me he pasado en la parte del login, podemos simplificarla a minimos para que el resto del proyecto sea viable? preguntame todo lo que necesites.
+```
+
+_Decisiones tomadas en la conversación:_ login mínimo sin emails (registro, login, logout y `GET /me`; sesión de 30 días); límite de intentos en memoria (5 fallos por email en 15 min); sugerencias de IA efímeras; se quitan la cuota, los máximos de carpetas y de etiquetas por foto y el backfill de nitidez. _Resultado:_ el core baja de 25 h a 18 h. La revisión encontró además un error en el DDL (`password` frente a `password_hash`), la cookie `Secure` que rompería los tests e2e (nueva variable `COOKIE_SECURE`), las miniaturas con `no-store` (pasan a caché privada de 1 día) y escenarios «otro usuario → 404» repetidos en todas las specs (ahora se centralizan en `access-control` y la suite A/B).
 
 **Prompt 2:**
 
@@ -160,6 +174,12 @@ A partir de mis tablas, consultas críticas y planes de ejecución:
 
 **Prompt 1:**
 
+```
+No hagas nada de codigo, ahjora mismo solo se tiene que ahcer esta parte: Entrega 1 — Documentación técnica (0% código): Configuración inicial de tu Readme.md y Prompts.md. Incluye: ficha del proyecto, descripción general (objetivo y funcionalidades), arquitectura (diagrama y componentes), modelo de datos, especificación de la API, historias de usuario y tickets de trabajo (backend, frontend y base de datos), stack tecnológico y registro inicial de prompts. Recibe feedback: mira qué revisamos en "Proceso de Feedback". Por eso del hardness solo quiero la parte de configuracion y sobretodo el contexto y las skills y webhooks necesarios, pero sin hacer codigo del proyecto en si
+```
+
+_Decisiones tomadas en la conversación:_ se retiran los scripts del harness (quedan `AGENTS.md`, `CLAUDE.md` y `.claude/` con la skill y los hooks) y su construcción pasa a la tarea 1.0 del core (+0,75 h). _Resultado:_ OpenAPI 3.1 de los tres endpoints principales (registro, subida de fotos y galería) con ejemplos de petición y respuesta.
+
 **Prompt 2:**
 
 **Prompt 3:**
@@ -168,9 +188,19 @@ A partir de mis tablas, consultas críticas y planes de ejecución:
 
 ### 5. Historias de Usuario
 
-**Prompt 1:**
+**Prompt 1:** el mismo que el Prompt 1 de la sección 4.
+
+_Resultado:_ tres historias (crear la cuenta y entrar, subir y ver las fotos, organizarlas y encontrarlas) con prioridad, estimación y criterios de aceptación Dado/Cuando/Entonces enlazados a los escenarios de la spec.
 
 **Prompt 2:**
+
+```
+donde estan creadas las historias de usuario del proyecto?
+donde deberian de estar?
+me decanto por la 2 para tenerlo todo en el proyecto y se pueda gestionar
+```
+
+_Decisiones tomadas en la conversación:_ de las opciones propuestas (GitHub Issues o una carpeta en el repositorio), se elige la carpeta para tenerlo todo versionado en el proyecto. _Resultado:_ `docs/historias/` con 11 historias (una por fichero, con estado y casillas por escenario) que cubren los 88 escenarios de las specs, cada uno en una sola historia; índice con orden recomendado y definición de hecho, y plantilla. El README muestra las tres principales enlazadas.
 
 **Prompt 3:**
 
@@ -178,9 +208,18 @@ A partir de mis tablas, consultas críticas y planes de ejecución:
 
 ### 6. Tickets de Trabajo
 
-**Prompt 1:**
+**Prompt 1:** el mismo que el Prompt 1 de la sección 4.
+
+_Resultado:_ tres tickets con todo el detalle para hacerlos de principio a fin: backend (registro, login y sesión), frontend (galería con scroll infinito y filtros) y base de datos (migración `0001_init` con aislamiento por propietario).
 
 **Prompt 2:**
+
+```
+si, haz un fichero por ticket
+Esas tareas quitalas si son incoherentes, porque vamos a hacer TDD
+```
+
+_Decisiones tomadas en la conversación:_ un ticket por tarea de los `tasks.md` (el ID lleva el número de la tarea); se eliminan las tareas de «escribir tests» aparte (5.1 y 5.2 del core y 4.1 de borrosas y de IA), porque con TDD los tests van dentro de cada tarea. _Resultado:_ `docs/tickets/` con 33 tickets (objetivo, alcance, escenarios que se prueban primero, diseño por capas, seguridad, tests y criterio de cierre), índice con estados y convención de ramas y commits, y plantilla. Presupuesto: core 17,75 h, borrosas 1,5 h, IA 2,5 h y 8,25 h de margen.
 
 **Prompt 3:**
 

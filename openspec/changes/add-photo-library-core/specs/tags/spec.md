@@ -34,17 +34,12 @@ Cada usuario SHALL tener como máximo una etiqueta con cada nombre normalizado. 
 
 ### Requirement: Asignar etiquetas a una o varias fotos
 
-El sistema SHALL añadir etiquetas con `POST /api/v1/photos/tags` y `{"photoIds": [...], "tags": ["nombre", ...]}` (entre 1 y 100 fotos y entre 1 y 10 nombres por petición), respondiendo `200` con las etiquetas resultantes `[{id, name}]`. Asignar una etiqueta que la foto ya tiene SHALL ser idempotente. Una foto SHALL tener como máximo 30 etiquetas; si la operación haría superarlo en alguna foto, SHALL rechazarse entera con `422` y `code: "too_many_tags"`. Si algún `photoId` no existe o es ajeno, SHALL responder `404` sin aplicar nada.
+El sistema SHALL añadir etiquetas con `POST /api/v1/photos/tags` y `{"photoIds": [...], "tags": ["nombre", ...]}` (entre 1 y 100 fotos y entre 1 y 10 nombres por petición), respondiendo `200` con las etiquetas resultantes `[{id, name}]`. Asignar una etiqueta que la foto ya tiene SHALL ser idempotente. Si algún `photoId` no existe o es ajeno, SHALL responder `404` sin aplicar nada.
 
 #### Scenario: Etiquetado en bloque
 
 - **WHEN** Ada selecciona 5 fotos y les añade `vacaciones` y `2025`
 - **THEN** la respuesta es `200` y las 5 fotos tienen ambas etiquetas
-
-#### Scenario: Etiquetar una foto ajena
-
-- **WHEN** Bruno envía `photoIds` con una foto suya y una de Ada
-- **THEN** la respuesta es `404`, ninguna de las dos fotos cambia y no se crea ninguna etiqueta
 
 ### Requirement: Quitar etiquetas de una o varias fotos
 
@@ -72,11 +67,6 @@ El sistema SHALL borrar una etiqueta propia con `DELETE /api/v1/tags/{id}`, quit
 
 - **WHEN** Ada borra `playa`, que tenía en 3 fotos
 - **THEN** la respuesta es `204`, las 3 fotos siguen existiendo sin esa etiqueta y `playa` desaparece del listado
-
-#### Scenario: Borrado de etiqueta ajena
-
-- **WHEN** Bruno intenta borrar la etiqueta `playa` de Ada por su ID
-- **THEN** la respuesta es `404` y las fotos de Ada conservan la etiqueta
 
 ### Requirement: Etiquetado desde el frontend
 

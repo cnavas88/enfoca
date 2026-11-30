@@ -2,47 +2,46 @@
 
 Proyecto nuevo, sin código previo. Backend Go con API REST bajo `/api/v1`, SPA React servida por Vite en desarrollo y **MySQL 8.4 LTS**. **Todo se ejecuta en Docker**, tanto el desarrollo como las pruebas: en la máquina solo hacen falta Docker, Docker Compose y `make`. Las imágenes son datos personales (a menudo de terceros), así que el diseño prioriza que **sea imposible por construcción** que un usuario llegue a datos de otro, aunque se olvide una comprobación en un handler concreto.
 
-Presupuesto: ~25 h para todo el change, lo que obliga a elegir siempre la opción más simple que cumpla los requisitos de seguridad.
+Presupuesto: ~17,75 h para todo el change (incluido el harness TDD), lo que obliga a elegir siempre la opción más simple que cumpla los requisitos de seguridad. Por eso la autenticación es mínima: registro, login y logout, sin envío de emails.
 
 ## Goals / Non-Goals
 
 **Goals**
 - Aislamiento entre usuarios garantizado en la capa de datos, no solo en los handlers.
-- Autenticación sencilla de usar pero resistente a los ataques habituales: fuerza bruta, enumeración de cuentas, robo de token por XSS, fijación de sesión y CSRF.
+- Autenticación mínima pero resistente a los ataques habituales: fuerza bruta, robo de token por XSS, fijación de sesión y CSRF.
 - Subida de imágenes que no pueda tumbar el servidor (tamaño, número de ficheros, bombas de descompresión) ni filtrar metadatos sensibles.
 
 **Non-Goals**
 - Escalado horizontal, CDN, almacenamiento en S3 (la interfaz `Storage` lo deja preparado, pero no se implementa).
 - Procesamiento asíncrono con colas: el MVP procesa la subida dentro de la petición.
+- Envío de emails (verificación de cuenta, recuperación de contraseña): no hay SMTP en el proyecto.
+- Cuotas y máximos por usuario (fotos, carpetas, etiquetas por foto): a la escala del TFM no compensan su coste.
 
 ## Decisions
 
+### Arquitectura hexagonal con gorilla/mux
+
+El backend separa `domain` (reglas puras), `app` (casos de uso), `ports` (interfaces) y `adapters` (HTTP con `gorilla/mux`, MySQL con sqlc, disco, imágenes, argon2id). Las dependencias van siempre hacia dentro y solo `cmd/api` cablea; `depguard` lo comprueba en `make lint`. Así los casos de uso se prueban con fakes en memoria, sin base de datos ni HTTP, que es lo que hace viable el TDD por escenarios. Estructura, reglas y contrato JSON en `AGENTS.md`.
+
 ### Sesión con cookie opaca en lugar de JWT
 
-Token aleatorio de 32 bytes (`crypto/rand`) en la cookie `enfoca_session` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`). En BD se guarda `sha256(token)`, nunca el token, así que un volcado de la BD no permite suplantar a nadie. Ventajas frente a JWT: el logout invalida de verdad, "cerrar todas las sesiones" es un `DELETE FROM sessions WHERE user_id = ?`, y JavaScript no puede leer el token (mitiga XSS). Coste: una consulta por petición, irrelevante a esta escala.
+Token aleatorio de 32 bytes (`crypto/rand`) en la cookie `enfoca_session` (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`). En BD se guarda `sha256(token)`, nunca el token, así que un volcado de la BD no permite suplantar a nadie. Ventajas frente a JWT: el logout invalida de verdad (es un `DELETE`) y JavaScript no puede leer el token (mitiga XSS). Coste: una consulta por petición, irrelevante a esta escala.
 
-Caducidad: `last_seen_at` se actualiza como mucho una vez cada 5 minutos; la sesión expira si `now - last_seen_at > 7 días` o `now - created_at > 30 días`.
+Caducidad fija: `expires_at = created_at + 30 días`. No hay renovación por uso, así que no se escribe en BD en cada petición. El middleware busca la sesión con `token_hash = ? AND expires_at > NOW(6)`; si encuentra una caducada, la borra en ese momento, y el login borra además las sesiones caducadas del propio usuario. No hace falta ningún job de purga.
+
+`COOKIE_SECURE` (por defecto `true`) permite quitar `Secure` en desarrollo y pruebas, donde Playwright entra por HTTP a un host que no es `localhost` y el navegador descartaría la cookie.
 
 ### argon2id para contraseñas
 
-`golang.org/x/crypto/argon2` con parámetros OWASP (m=19 MiB, t=2, p=1), sal de 16 bytes, formato PHC (`$argon2id$v=19$m=19456,t=2,p=1$...`). Sustituye a bcrypt porque bcrypt trunca a 72 bytes y nuestro máximo son 128 caracteres. Comparación con `subtle.ConstantTimeCompare`. Cuando el email no existe se verifica contra un hash ficticio precalculado para igualar tiempos.
+`golang.org/x/crypto/argon2` con parámetros OWASP (m=19 MiB, t=2, p=1), sal de 16 bytes, formato PHC (`$argon2id$v=19$m=19456,t=2,p=1$...`). Se elige frente a bcrypt porque bcrypt trunca a 72 bytes y nuestro máximo son 128 caracteres. Comparación con `subtle.ConstantTimeCompare`. No se iguala el tiempo de respuesta cuando el email no existe: el registro ya revela si un email tiene cuenta (`409`), así que no aportaría nada.
 
-### Lista de contraseñas comunes embebida
+### Límite de intentos en memoria
 
-Fichero con las 10.000 contraseñas más comunes embebido con `go:embed` y cargado en un `map` al arrancar. Sin llamadas a servicios externos (HIBP) para no depender de la red.
-
-### Tokens de email en una sola tabla
-
-`email_tokens(token_purpose ∈ {verify_email, reset_password})`, con `token_hash`, `expires_at` y `used_at`. Consumir un token es un `UPDATE email_tokens SET used_at = NOW(6) WHERE token_hash = ? AND token_purpose = ? AND used_at IS NULL AND expires_at > NOW(6)`. Solo si afecta a exactamente 1 fila se lee su `user_id` (MySQL no tiene `RETURNING`). Así el token es de un solo uso sin condiciones de carrera: de dos peticiones simultáneas, solo una consigue la fila. Pedir un token nuevo invalida los anteriores del mismo propósito.
-
-### Límite de frecuencia en MySQL
-
-Tabla `auth_attempts(attempt_type, email, ip_address, created_at)`; antes de verificar la contraseña se cuentan los `login_failed` de los últimos 15 minutos por email y por IP. Se evita Redis (un servicio más que montar) a cambio de una consulta indexada. El reenvío de verificación y la recuperación usan la misma tabla con su propio `attempt_type`.
+Un mapa en memoria (protegido con `sync.Mutex`) guarda, por email normalizado, las horas de los logins fallidos de los últimos 15 minutos. Con 5 fallos, el login responde `429` con `Retry-After` sin comprobar la contraseña. Un login correcto limpia la entrada de ese email, y las entradas sin fallos recientes se descartan al consultarlas. Sin tabla, sin Redis y sin purga. Al reiniciar el backend se pierde el contador, y con varias réplicas cada una tendría el suyo: ambos aceptables con una sola instancia.
 
 ### Aislamiento en la capa de repositorio
 
-Ninguna consulta de sqlc (motor `mysql`) sobre tablas de usuario existe sin `owner_id = ?` en el `WHERE`. Las firmas de los repositorios reciben siempre `ownerID uuid.UUID` como primer parámetro tras el `ctx`, y el handler lo obtiene **solo** del contexto que rellena el middleware de sesión (`auth.UserID(ctx)`). Revisión en CI: un test recorre `queries/*.sql` y falla si una consulta sobre `photos`, `tags`, `folders` o `photo_tags` no contiene `owner_id`.
-
+Ninguna consulta de sqlc (motor `mysql`) sobre tablas de usuario existe sin `owner_id = ?` en el `WHERE`. Las firmas de los repositorios reciben siempre `ownerID uuid.UUID` como primer parámetro tras el `ctx`, y el handler lo obtiene **solo** del contexto que rellena el middleware de sesión (`auth.UserID(ctx)`). 
 Las relaciones cruzadas también se protegen en BD: `photo_tags` y `photos.folder_id` usan **claves foráneas compuestas** con el propietario primero, `(owner_id, id)`, de modo que es imposible a nivel de esquema asociar la etiqueta o carpeta de un usuario a la foto de otro.
 
 ### 404 para lo ajeno
@@ -53,7 +52,7 @@ Los repositorios devuelven `ErrNotFound` tanto si el ID no existe como si perten
 
 Interfaz `Storage { Put, Open, Delete }` con implementación en disco: `DATA_DIR/originals/<storage_key>` y `DATA_DIR/thumbnails/<storage_key>.jpg`, donde `storage_key` es un UUID aleatorio propio de cada foto (no su `id` ni el del usuario). Una sola clave para los dos ficheros: la ruta de la miniatura se deriva y no puede desemparejarse. El nombre original solo se guarda (saneado, máx. 255) como dato para mostrar, nunca en rutas. El directorio está fuera de lo que sirve el servidor web.
 
-Entrega: `GET /api/v1/photos/{id}/original` y `/thumbnail` comprueban propietario y responden con `Content-Type` del tipo validado, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store` y `Content-Disposition: inline; filename="<saneado>"`.
+Entrega: `GET /api/v1/photos/{id}/original` y `/thumbnail` comprueban propietario y responden con `Content-Type` del tipo validado, `X-Content-Type-Options: nosniff` y `Content-Disposition: inline; filename="<saneado>"`. El original lleva `Cache-Control: private, no-store`; la miniatura, `Cache-Control: private, max-age=86400`, porque nunca cambia para un mismo ID y así el navegador no vuelve a descargar las 50 miniaturas de cada página al hacer scroll. `private` impide que la guarde cualquier caché compartida.
 
 ### Validación de imágenes
 
@@ -65,15 +64,11 @@ Entrega: `GET /api/v1/photos/{id}/original` y `/thumbnail` comprueban propietari
 
 El original se guarda tal cual se subió (sin recodificar, para no perder calidad) y solo es accesible por su propietario.
 
-### Correo
-
-Interfaz `Mailer { Send(ctx, to, subject, body) }` con implementación SMTP (`net/smtp`) y otra en memoria para tests. En desarrollo apunta a Mailpit (`localhost:1025`, UI en `:8025`). Los enlaces usan `APP_BASE_URL` y llevan el token en el fragmento o la query de una ruta del frontend (`/verify-email?token=...`, `/reset-password?token=...`), que lo envía por `POST` al backend.
-
 ### CSRF y cabeceras
 
 `SameSite=Lax` bloquea el envío de la cookie en `POST` entre sitios; como segunda barrera, un middleware rechaza con `403` toda petición `POST/PUT/PATCH/DELETE` cuyo `Origin` no sea `APP_BASE_URL`. Cabeceras globales: `Content-Security-Policy: default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`.
 
-En desarrollo, Vite hace de proxy de `/api` al backend, así que frontend y API comparten origen y no hace falta CORS.
+En desarrollo, Vite hace de proxy de `/api` al backend, así que frontend y API comparten origen y no hace falta CORS. En el perfil `test`, `APP_BASE_URL` apunta al origen por el que entra Playwright (`http://frontend:5173`) para que la comprobación de `Origin` no rechace sus peticiones.
 
 ### Borrar una carpeta sin perder fotos
 
@@ -83,14 +78,6 @@ En MySQL, una clave foránea compuesta `(owner_id, folder_id)` no puede usar `ON
 
 Orden `sort_at DESC, id DESC`, donde `sort_at` es una columna generada `STORED` = `COALESCE(taken_at, created_at)`. Índices `(owner_id, sort_at, id)` para "Todas" y `(owner_id, folder_id, sort_at, id)` para una carpeta o "Sin carpeta" (`folder_id IS NULL`), de modo que ninguna de las dos vistas ordena en memoria. El filtro por etiquetas resuelve primero los IDs de foto con el índice cubriente `(owner_id, tag_id, photo_id)` de `photo_tags` (`GROUP BY photo_id HAVING COUNT(*) = n`). El cursor es opaco (base64 del par `sort_at`, `id`). 50 fotos por página. Más simple y estable que `OFFSET` cuando se suben o borran fotos entre páginas.
 
-### Límites sin condiciones de carrera
-
-La cuota (2.000 fotos o 2 GB), el máximo de 100 carpetas y el de 30 etiquetas por foto se comprueban con `COUNT`/`SUM` y después se inserta. Con dos peticiones simultáneas, las dos podrían pasar la comprobación. Para evitarlo, toda operación que comprueba un límite abre una transacción y bloquea primero la fila del propietario (`SELECT id FROM users WHERE id = ? FOR UPDATE`). Así las operaciones de un mismo usuario se ejecutan en serie y las de usuarios distintos no se bloquean entre sí. En la subida, el bloqueo se toma después de procesar las imágenes (que es lo lento) y solo dura la comprobación y los `INSERT`.
-
-### Retención de datos
-
-Un job dentro del backend, cada hora, borra los `auth_attempts` de más de 24 h (contienen emails, incluso de personas sin cuenta, e IPs), los `email_tokens` caducados hace más de 7 días y las `sessions` caducadas. Cada borrado usa su índice por fecha (`idx_*_created_at` / `idx_*_expires_at`) y va en lotes de 1.000 para no bloquear la tabla. Es minimización de datos (RGPD), y además evita que estas tablas crezcan sin límite.
-
 ## Modelo de datos
 
 MySQL 8.4, motor InnoDB, `utf8mb4`. Las convenciones son **obligatorias para todas las tablas** (también las de los changes opcionales) y están fijadas en `openspec/config.yaml`:
@@ -99,24 +86,22 @@ MySQL 8.4, motor InnoDB, `utf8mb4`. Las convenciones son **obligatorias para tod
 |---|---|
 | **Identificadores** | Toda tabla tiene `id BINARY(16)` como clave primaria con un **UUIDv7** generado en Go (`github.com/google/uuid`, `uuid.NewV7()`). Es un UUID estándar, pero ordenado por tiempo: las inserciones van al final del índice clúster de InnoDB en lugar de caer en páginas al azar como con UUIDv4. Sigue sin ser predecible para un atacante: incluye 74 bits aleatorios y, además, un ID ajeno siempre responde `404`. No hay claves `AUTO_INCREMENT` ni claves primarias compuestas; las combinaciones que deben ser únicas van en un índice `UNIQUE`. Todas las referencias son UUID `BINARY(16)`. Para consultas manuales se usan `BIN_TO_UUID()` / `UUID_TO_BIN()`. |
 | **Fechas de auditoría** | Toda tabla tiene `created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)` y `updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)`. Siempre en UTC: el DSN lleva `parseTime=true&loc=UTC&time_zone=%27%2B00%3A00%27`. El resto de fechas también son `DATETIME(6)` en UTC (no `TIMESTAMP`, que deja de funcionar en 2038 y depende de la zona horaria de la sesión). |
-| **Valores fijos** | Una columna con un conjunto cerrado de valores es `ENUM` (tipo de token, tipo de intento, tipo MIME). Si los valores cambian por configuración (por ejemplo el modelo de IA), es `VARCHAR`. |
-| **Nombres descriptivos** | Tablas en plural y `snake_case`. Columnas que dicen qué contienen, sin abreviaturas: `storage_key` (no `key`), `ip_address` (no `ip`), `attempt_type` (no `kind`). Las referencias se llaman `<entidad>_id` (`owner_id` para el propietario). Los booleanos empiezan por `is_`, las fechas terminan en `_at` (o `_date` si son solo fecha) y las medidas llevan su unidad (`width_px`, `size_bytes`). |
+| **Valores fijos** | Una columna con un conjunto cerrado de valores es `ENUM` (p. ej. el tipo MIME). Si los valores cambian por configuración (por ejemplo el modelo de IA), es `VARCHAR`. |
+| **Nombres descriptivos** | Tablas en plural y `snake_case`. Columnas que dicen qué contienen, sin abreviaturas: `storage_key` (no `key`), `token_hash` (no `token`), `original_filename` (no `name`). Las referencias se llaman `<entidad>_id` (`owner_id` para el propietario). Los booleanos empiezan por `is_`, las fechas terminan en `_at` (o `_date` si son solo fecha) y las medidas llevan su unidad (`width_px`, `size_bytes`). |
 | **Índices** | (1) Clave primaria en `id`. (2) Toda columna `*_id` forma parte de un índice que permite buscar por ella; en las tablas de usuario el índice empieza por `owner_id` porque todas las consultas filtran por el propietario. (3) Índice en toda columna `ENUM`. (4) Índice en toda columna por la que se filtra, ordena, busca o purga. Nomenclatura: `uq_<tabla>_<columnas>`, `idx_<tabla>_<columnas>`, `fk_<tabla>_<referencia>`, `chk_<tabla>_<regla>`. |
 | **Claves compuestas de aislamiento** | Las tablas de usuario tienen `UNIQUE (owner_id, id)` y las FK entre ellas son compuestas con **el propietario primero**: `(owner_id, folder_id) → folders(owner_id, id)`. Así MySQL rechaza mezclar datos de dos usuarios, y el mismo índice sirve a la FK y a las consultas (que siempre filtran por `owner_id`). |
 | **Acciones de las FK** | Siempre explícitas. `ON DELETE RESTRICT` hacia `users` en los datos de usuario (borrar cuentas está fuera de alcance) y `ON DELETE CASCADE` solo donde el hijo no tiene sentido sin el padre (sesiones, tokens, `photo_tags`, sugerencias). |
 | **CHECK** | Las reglas de la spec que dependen solo de la propia fila se repiten como `CHECK` (MySQL 8.0.16+ las aplica): longitudes, rangos, formatos y fechas coherentes. Es defensa en profundidad: un bug, una migración o un SQL manual no pueden guardar datos inválidos. Las comparaciones de mayúsculas usan `COLLATE utf8mb4_bin`, porque con la collation `_ci` de la columna `'Ada' = 'ada'` siempre es cierto. |
-| **Datos secretos** | Ninguna contraseña ni token se guarda en claro. Las contraseñas se guardan con **argon2id** (hash con sal, formato PHC, en `VARCHAR(128) ascii_bin`). Los tokens de sesión y de email se guardan como **SHA-256** (`BINARY(32)`). Es un hash de un solo sentido, no un cifrado reversible: aunque roben la BD y las claves del servidor no se pueden recuperar. Es lo que recomienda OWASP. |
+| **Datos secretos** | Ninguna contraseña ni token se guarda en claro. Las contraseñas se guardan con **argon2id** (hash con sal, formato PHC, en `VARCHAR(128) ascii_bin`). Los tokens de sesión se guardan como **SHA-256** (`BINARY(32)`). Es un hash de un solo sentido, no un cifrado reversible: aunque roben la BD y las claves del servidor no se pueden recuperar. Es lo que recomienda OWASP. |
 | **Texto** | Collation por defecto `utf8mb4_0900_as_ci`: no distingue mayúsculas pero sí tildes, así que `Viajes` y `viajes` chocan pero `año` y `ano` no. Es una collation **NO PAD** (`'viajes'` y `'viajes '` son distintos), por eso los nombres llevan `CHECK (name = TRIM(name))`. |
-| **Tipos ajustados** | Cada columna usa el tipo más pequeño que cubre el límite de la spec: `SMALLINT UNSIGNED` para los píxeles (JPEG y WebP no pasan de 65.535 px por lado), `INT UNSIGNED` para el tamaño en bytes (máximo 15 MB) y `VARBINARY(16)` para las IP (IPv4 e IPv6 con `INET6_ATON`). No hay columnas monetarias. |
+| **Tipos ajustados** | Cada columna usa el tipo más pequeño que cubre el límite de la spec: `SMALLINT UNSIGNED` para los píxeles (JPEG y WebP no pasan de 65.535 px por lado), y `INT UNSIGNED` para el tamaño en bytes (máximo 15 MB). No hay columnas monetarias. |
 
 En las tablas se omiten `id`, `created_at` y `updated_at`, que llevan **todas** como se ha descrito. El DDL completo está más abajo.
 
 | Tabla | Columnas | Restricciones e índices |
 |---|---|---|
-| `users` | `email VARCHAR(254) NOT NULL`, `password_hash VARCHAR(128) ascii_bin NOT NULL` (argon2id), `email_verified_at DATETIME(6) NULL` | `uq_users_email`; CHECK: email en minúsculas y sin espacios en los extremos, con formato `_@_`; hash con prefijo `$argon2id$` |
-| `sessions` | `user_id → users ON DELETE CASCADE`, `token_hash BINARY(32)` (SHA-256), `last_seen_at`, `expires_at` (absoluta: creación + 30 días), `user_agent VARCHAR(255) NULL` (truncado en la aplicación), `ip_address VARBINARY(16) NULL` | `uq_sessions_token_hash`, `idx_sessions_user_id`, `idx_sessions_expires_at` (purga); CHECK `expires_at > created_at` |
-| `email_tokens` | `user_id → users ON DELETE CASCADE`, `token_purpose ENUM('verify_email','reset_password')`, `token_hash BINARY(32)`, `expires_at`, `used_at NULL` | `uq_email_tokens_token_hash`, `idx_email_tokens_user_purpose (user_id, token_purpose)`, `idx_email_tokens_expires_at` (purga); CHECK de coherencia de fechas |
-| `auth_attempts` | `attempt_type ENUM('login_failed','verification_resend','password_reset_request')`, `email VARCHAR(254)`, `ip_address VARBINARY(16)` | `idx_auth_attempts_type_email_created`, `idx_auth_attempts_type_ip_created`, `idx_auth_attempts_created_at` (purga) |
+| `users` | `email VARCHAR(254) NOT NULL`, `password_hash VARCHAR(128) ascii_bin NOT NULL` (argon2id) | `uq_users_email`; CHECK: email en minúsculas y sin espacios en los extremos, con formato `_@_`; hash con prefijo `$argon2id$` |
+| `sessions` | `user_id → users ON DELETE CASCADE`, `token_hash BINARY(32)` (SHA-256), `expires_at` (creación + 30 días) | `uq_sessions_token_hash`, `idx_sessions_user_expires (user_id, expires_at)` (FK y borrado de las caducadas del usuario); CHECK `expires_at > created_at` |
 | `folders` | `owner_id → users ON DELETE RESTRICT`, `name VARCHAR(60)` | `uq_folders_owner_id (owner_id, id)`, `uq_folders_owner_name (owner_id, name)`; CHECK: de 1 a 60 caracteres, sin espacios en los extremos, sin `/`, `\` ni caracteres de control |
 | `photos` | `owner_id → users ON DELETE RESTRICT`, `folder_id NULL`, `storage_key BINARY(16)`, `original_filename VARCHAR(255)`, `mime_type ENUM('image/jpeg','image/png','image/webp')`, `size_bytes INT UNSIGNED`, `width_px SMALLINT UNSIGNED`, `height_px SMALLINT UNSIGNED`, `taken_at NULL`, `sort_at` generada `STORED` = `COALESCE(taken_at, created_at)` | `uq_photos_owner_id (owner_id, id)`, `uq_photos_storage_key`, `fk_photos_folder (owner_id, folder_id) → folders(owner_id, id) ON DELETE RESTRICT`, `idx_photos_owner_sort (owner_id, sort_at, id)`, `idx_photos_owner_folder_sort (owner_id, folder_id, sort_at, id)`, `idx_photos_owner_mime (owner_id, mime_type)`; CHECK: de 1 B a 15 MB, dimensiones > 0, como mucho 50 MP |
 | `tags` | `owner_id → users ON DELETE RESTRICT`, `name VARCHAR(40)` | `uq_tags_owner_id (owner_id, id)`, `uq_tags_owner_name (owner_id, name)`; CHECK: de 1 a 40 caracteres, en minúsculas, solo letras, dígitos, espacio, `-` y `_` |
@@ -124,7 +109,7 @@ En las tablas se omiten `id`, `created_at` y `updated_at`, que llevan **todas** 
 
 `owner_id` en `photo_tags` es una **desnormalización deliberada**. Técnicamente depende solo de `photo_id`, pero es lo que permite que las dos FK compuestas impidan asociar la foto de un usuario con la etiqueta de otro, y además resuelve el filtro por etiquetas sin join con `photos`. La fecha de subida de una foto es su `created_at` (en la API, `uploadedAt`). La miniatura no tiene columna propia: su ruta se deriva de `storage_key`.
 
-**Contadores sin desnormalizar.** `photoCount`, `unfiledCount` y la cuota se calculan con `COUNT` y `SUM` sobre índices que empiezan por `owner_id`. Con un máximo de 2.000 fotos por usuario cuesta milisegundos, y guardar contadores añadiría bloqueos y riesgo de desincronización.
+**Contadores sin desnormalizar.** `photoCount` y `unfiledCount` se calculan con `COUNT` sobre índices que empiezan por `owner_id`. Con las bibliotecas de unos pocos miles de fotos que se esperan en el TFM cuesta milisegundos, y guardar contadores añadiría bloqueos y riesgo de desincronización.
 
 ### DDL de referencia (`0001_init.up.sql`)
 
@@ -133,7 +118,6 @@ CREATE TABLE users (
   id                BINARY(16)   NOT NULL,
   email             VARCHAR(254) NOT NULL,
   password_hash     VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  email_verified_at DATETIME(6)  NULL,
   created_at        DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   updated_at        DATETIME(6)  NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   PRIMARY KEY (id),
@@ -147,48 +131,14 @@ CREATE TABLE sessions (
   id           BINARY(16)    NOT NULL,
   user_id      BINARY(16)    NOT NULL,
   token_hash   BINARY(32)    NOT NULL,
-  last_seen_at DATETIME(6)   NOT NULL,
   expires_at   DATETIME(6)   NOT NULL,
-  user_agent   VARCHAR(255)  NULL,
-  ip_address   VARBINARY(16) NULL,
   created_at   DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   updated_at   DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   PRIMARY KEY (id),
   UNIQUE KEY uq_sessions_token_hash (token_hash),
-  KEY idx_sessions_user_id (user_id),
-  KEY idx_sessions_expires_at (expires_at),
+  KEY idx_sessions_user_expires (user_id, expires_at),
   CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
-  CONSTRAINT chk_sessions_dates CHECK (expires_at > created_at AND last_seen_at >= created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci;
-
-CREATE TABLE email_tokens (
-  id            BINARY(16)  NOT NULL,
-  user_id       BINARY(16)  NOT NULL,
-  token_purpose ENUM('verify_email','reset_password') NOT NULL,
-  token_hash    BINARY(32)  NOT NULL,
-  expires_at    DATETIME(6) NOT NULL,
-  used_at       DATETIME(6) NULL,
-  created_at    DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  updated_at    DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (id),
-  UNIQUE KEY uq_email_tokens_token_hash (token_hash),
-  KEY idx_email_tokens_user_purpose (user_id, token_purpose),
-  KEY idx_email_tokens_expires_at (expires_at),
-  CONSTRAINT fk_email_tokens_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
-  CONSTRAINT chk_email_tokens_dates CHECK (expires_at > created_at AND (used_at IS NULL OR used_at >= created_at))
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci;
-
-CREATE TABLE auth_attempts (
-  id           BINARY(16)    NOT NULL,
-  attempt_type ENUM('login_failed','verification_resend','password_reset_request') NOT NULL,
-  email        VARCHAR(254)  NOT NULL,
-  ip_address   VARBINARY(16) NOT NULL,
-  created_at   DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  updated_at   DATETIME(6)   NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (id),
-  KEY idx_auth_attempts_type_email_created (attempt_type, email, created_at),
-  KEY idx_auth_attempts_type_ip_created (attempt_type, ip_address, created_at),
-  KEY idx_auth_attempts_created_at (created_at)
+  CONSTRAINT chk_sessions_dates CHECK (expires_at > created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci;
 
 CREATE TABLE folders (
@@ -266,7 +216,7 @@ CREATE TABLE photo_tags (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci;
 ```
 
-`0001_init.down.sql` borra las tablas en orden inverso de dependencias: `photo_tags`, `tags`, `photos`, `folders`, `auth_attempts`, `email_tokens`, `sessions` y `users`.
+`0001_init.down.sql` borra las tablas en orden inverso de dependencias: `photo_tags`, `tags`, `photos`, `folders`, `sessions` y `users`.
 
 Notas de implementación:
 - **`created_at` lo envía siempre la aplicación** (la hora UTC de Go, la misma que va dentro del UUIDv7); el `DEFAULT` queda como red de seguridad. En `photos` es **obligatorio**: MySQL calcula la columna generada `sort_at` antes de aplicar el `DEFAULT CURRENT_TIMESTAMP(6)`, así que sin `created_at` explícito el `INSERT` falla con el error `1292`. Falla de forma ruidosa, nunca guarda una fecha errónea. Comprobado en MySQL 8.4.
@@ -281,7 +231,6 @@ Requisito del proyecto: **todo se levanta y se prueba dentro de Docker**. En la 
 | Servicio de `compose.yaml` | Imagen | Función |
 |---|---|---|
 | `mysql` | `mysql:8.4` | Base de datos de desarrollo, con volumen persistente y healthcheck |
-| `mailpit` | `axllent/mailpit` | SMTP de pruebas (`:1025`) y web para ver los correos (`:8025`) |
 | `backend` | `golang:1.23` (dev, recarga con `air`) / `distroless` (build final multi-stage) | API en `:8080`; espera a que `mysql` esté sano y aplica las migraciones al arrancar |
 | `frontend` | `node:22-alpine` | Vite en `:5173`, con proxy de `/api` al backend |
 | `mysql-test` | `mysql:8.4` con `tmpfs` (perfil `test`) | Base de datos efímera y rápida, solo para los tests de integración |
@@ -301,13 +250,8 @@ La CI de GitHub Actions ejecuta exactamente esos mismos `make`, así que lo que 
 | Método y ruta | Auth | Capability |
 |---|---|---|
 | `POST /api/v1/auth/register` | No | auth |
-| `POST /api/v1/auth/verify-email` | No | auth |
-| `POST /api/v1/auth/resend-verification` | No | auth |
 | `POST /api/v1/auth/login` | No | auth |
 | `POST /api/v1/auth/logout` | Sí | auth |
-| `POST /api/v1/auth/logout-all` | Sí | auth |
-| `POST /api/v1/auth/forgot-password` | No | auth |
-| `POST /api/v1/auth/reset-password` | No | auth |
 | `GET /api/v1/me` | Sí | auth |
 | `POST /api/v1/photos` (multipart) | Sí | photos |
 | `GET /api/v1/photos?cursor=&folder=&tags=` | Sí | photos |
@@ -324,9 +268,10 @@ La especificación OpenAPI detallada se escribe en la sección 4 del README.
 ## Risks / Trade-offs
 
 - **Procesar la subida dentro de la petición** puede tardar varios segundos con 20 fotos grandes → se procesa fichero a fichero con límite de concurrencia 4 y timeout de escritura de 120 s. Aceptable para el MVP.
-- **Límite de frecuencia en MySQL** no es tan eficiente como Redis → irrelevante con pocos usuarios; la tabla se purga de filas de más de 24 h al arrancar y cada hora.
+- **Límite de intentos en memoria** → se pierde al reiniciar y no se comparte entre réplicas; aceptable con una sola instancia.
+- **El registro revela si un email ya tiene cuenta** (`409 email_taken`) → riesgo aceptado: sin envío de emails no hay forma sencilla de evitarlo.
+- **Sin recuperación de contraseña** → quien la olvide pierde el acceso salvo intervención manual en la BD. Candidato a un change futuro junto con el envío de emails.
 - **El original conserva su EXIF completo** (incluido GPS) en disco → solo lo descarga su propietario, que ya lo tenía. Quitar el EXIF exigiría recodificar y perder calidad. Documentado como riesgo aceptado.
-- **Sin verificación del email no hay acceso** → si el SMTP falla el usuario queda bloqueado; se mitiga con el reenvío y con Mailpit en desarrollo.
 
 ## Migration Plan
 
@@ -334,4 +279,4 @@ Proyecto nuevo: una migración inicial `0001_init.up.sql` / `0001_init.down.sql`
 
 ## Open Questions
 
-- Ninguna bloqueante. Valores ajustables por configuración: cuota por usuario, tamaño máximo por fichero, número de intentos de login.
+- Ninguna bloqueante. Valores ajustables por configuración: tamaño máximo por fichero, número de intentos de login.

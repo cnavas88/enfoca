@@ -6,7 +6,7 @@ Propone etiquetas y una carpeta para las fotos del usuario usando un modelo de v
 
 ### Requirement: Consentimiento explícito y revocable
 
-El autoetiquetado SHALL estar desactivado por defecto para cada usuario. El usuario SHALL activarlo o desactivarlo con `PUT /api/v1/me/ai-consent` y `{"enabled": true|false}` (respuesta `204`), y `GET /api/v1/me` SHALL incluir `aiConsent` (booleano) y `aiAvailable` (si el servidor tiene la IA configurada). Desactivarlo SHALL borrar todas las sugerencias pendientes del usuario. Sin consentimiento, `POST /api/v1/ai/suggestions` SHALL responder `403` con `code: "ai_consent_required"` sin enviar nada al proveedor.
+El autoetiquetado SHALL estar desactivado por defecto para cada usuario. El usuario SHALL activarlo o desactivarlo con `PUT /api/v1/me/ai-consent` y `{"enabled": true|false}` (respuesta `204`), y `GET /api/v1/me` SHALL incluir `aiConsent` (booleano) y `aiAvailable` (si el servidor tiene la IA configurada). Sin consentimiento, `POST /api/v1/ai/suggestions` SHALL responder `403` con `code: "ai_consent_required"` sin enviar nada al proveedor.
 
 #### Scenario: Usuario sin consentimiento
 
@@ -15,8 +15,8 @@ El autoetiquetado SHALL estar desactivado por defecto para cada usuario. El usua
 
 #### Scenario: Revocar el consentimiento
 
-- **WHEN** Ada tiene 15 sugerencias pendientes y desactiva la IA
-- **THEN** la respuesta es `204`, `aiConsent` pasa a `false` y sus 15 sugerencias se borran
+- **WHEN** Ada tiene la IA activada y la desactiva
+- **THEN** la respuesta es `204`, `aiConsent` pasa a `false` y su siguiente petición de sugerencias recibe `403`
 
 #### Scenario: El consentimiento es individual
 
@@ -34,17 +34,17 @@ Para cada foto analizada, el sistema SHALL enviar al proveedor únicamente la mi
 
 ### Requirement: Pedir sugerencias para fotos propias
 
-Con consentimiento, el sistema SHALL analizar con `POST /api/v1/ai/suggestions` y `{"photoIds": [...]}` entre 1 y 20 fotos del usuario y responder `207` con un resultado por foto: `{"photoId", "status": "suggested", "suggestion": {"tags": [...], "folder": "..." | null}}` o `{"photoId", "status": "failed", "error": {"code"}}`. Si alguna foto no existe o es ajena, SHALL responder `404` sin analizar ninguna. El fallo del proveedor en una foto SHALL NOT afectar al resto ni modificar ninguna foto.
+Con consentimiento, el sistema SHALL analizar con `POST /api/v1/ai/suggestions` y `{"photoIds": [...]}` entre 1 y 20 fotos del usuario y responder `207` con un resultado por foto: `{"photoId", "status": "suggested", "suggestion": {"tags": [...], "folder": "..." | null}}` o `{"photoId", "status": "failed", "error": {"code"}}`. Las sugerencias SHALL devolverse solo en la respuesta: el sistema SHALL NOT guardarlas ni modificar etiquetas o carpetas. Si alguna foto no existe o es ajena, SHALL responder `404` sin analizar ninguna (y por tanto sin enviar nada al proveedor). El fallo del proveedor en una foto SHALL NOT afectar al resto.
 
 #### Scenario: Sugerencias para tres fotos
 
 - **WHEN** Ada, con consentimiento, pide sugerencias para 3 fotos suyas de una playa
-- **THEN** la respuesta es `207` con 3 resultados `suggested`, cada uno con entre 0 y 5 etiquetas (p. ej. `playa`, `mar`, `atardecer`) y una carpeta sugerida, y ninguna foto cambia todavía sus etiquetas ni su carpeta
+- **THEN** la respuesta es `207` con 3 resultados `suggested`, cada uno con entre 0 y 5 etiquetas (p. ej. `playa`, `mar`, `atardecer`) y una carpeta sugerida, y ninguna foto cambia sus etiquetas ni su carpeta
 
 #### Scenario: Foto ajena en la lista
 
 - **WHEN** Bruno, con consentimiento, pide sugerencias para una foto suya y una de Ada
-- **THEN** la respuesta es `404`, no se analiza ninguna y no se envía la foto de Ada al proveedor
+- **THEN** la respuesta es `404`, no se analiza ninguna y la miniatura de Ada nunca se envía al proveedor
 
 #### Scenario: Fallo del proveedor
 
@@ -63,39 +63,25 @@ Las sugerencias SHALL describir solo escena, objetos, animales, tipo de lugar, a
 #### Scenario: Respuesta con etiqueta inválida
 
 - **WHEN** el modelo devuelve una etiqueta de 80 caracteres junto con 3 válidas
-- **THEN** la sugerencia guardada contiene solo las 3 válidas
+- **THEN** la sugerencia devuelta contiene solo las 3 válidas
 
-### Requirement: Sugerencias pendientes, nunca aplicadas solas
+### Requirement: Aceptar o descartar sugerencias desde el frontend
 
-El sistema SHALL guardar cada sugerencia como pendiente, asociada a la foto y a su propietario, y SHALL NOT modificar etiquetas ni carpetas hasta que el usuario la acepte. Analizar de nuevo una foto SHALL sustituir su sugerencia pendiente anterior. `GET /api/v1/ai/suggestions` SHALL listar solo las sugerencias pendientes del usuario.
-
-#### Scenario: Listado propio
-
-- **WHEN** Ada tiene 4 sugerencias pendientes y Bruno 2, y Ada llama a `GET /api/v1/ai/suggestions`
-- **THEN** recibe solo sus 4 sugerencias
-
-### Requirement: Aceptar o descartar sugerencias
-
-El sistema SHALL aceptar sugerencias con `POST /api/v1/ai/suggestions/accept` y `{"photoIds": [...]}` (entre 1 y 20 fotos): por cada foto SHALL añadir todas las etiquetas sugeridas y moverla a la carpeta sugerida, si la hay (creándola si no existe), aplicando todas las reglas y límites de `tags` y `folders`, y SHALL borrar la sugerencia. SHALL descartar sugerencias con `POST /api/v1/ai/suggestions/dismiss` y `{"photoIds": [...]}` sin cambiar ninguna foto. Ambas operaciones SHALL ser todo o nada: si alguna foto no es del usuario o no tiene sugerencia pendiente, `404` sin aplicar nada.
+Aceptar una sugerencia SHALL hacerse desde el frontend con los endpoints existentes, sin endpoints nuevos: si hay carpeta sugerida, el frontend SHALL usar la carpeta del usuario con ese nombre (sin distinguir mayúsculas) o crearla con `POST /api/v1/folders` si no existe, y mover la foto con `POST /api/v1/photos/move`; las etiquetas sugeridas SHALL añadirse con `POST /api/v1/photos/tags`. Por tanto se aplican todas las reglas y comprobaciones de propietario de `tags` y `folders`. Descartar SHALL limitarse a quitar la sugerencia de la vista, sin ninguna llamada al backend.
 
 #### Scenario: Aceptar todas
 
 - **WHEN** Ada acepta las sugerencias de 3 fotos y la carpeta sugerida `Playas` no existe
-- **THEN** se crea la carpeta `Playas` de Ada, las 3 fotos se mueven a ella con sus etiquetas sugeridas y las 3 sugerencias desaparecen
+- **THEN** se crea la carpeta `Playas` de Ada, las 3 fotos se mueven a ella con sus etiquetas sugeridas y desaparecen de la vista de revisión
 
 #### Scenario: Descartar una sugerencia
 
 - **WHEN** Ada descarta la sugerencia de una foto
-- **THEN** la respuesta es `204`, la foto conserva sus etiquetas y su carpeta y la sugerencia desaparece
-
-#### Scenario: Aceptar la sugerencia de otro
-
-- **WHEN** Bruno intenta aceptar la sugerencia de una foto de Ada
-- **THEN** la respuesta es `404` y la foto de Ada no cambia
+- **THEN** la foto conserva sus etiquetas y su carpeta y la sugerencia desaparece de la vista
 
 ### Requirement: Límite diario de uso
 
-El sistema SHALL limitar a cada usuario a 100 fotos analizadas por día natural (UTC). Una petición que haría superar el límite SHALL rechazarse entera con `429`, `code: "ai_daily_limit"` y la cabecera `Retry-After`, antes de enviar nada al proveedor.
+El sistema SHALL limitar a cada usuario a 100 fotos analizadas por día natural (UTC), contando también las que fallen en el proveedor. Una petición que haría superar el límite SHALL rechazarse entera con `429`, `code: "ai_daily_limit"` y la cabecera `Retry-After`, antes de enviar nada al proveedor.
 
 #### Scenario: Límite alcanzado
 
@@ -104,7 +90,7 @@ El sistema SHALL limitar a cada usuario a 100 fotos analizadas por día natural 
 
 ### Requirement: Experiencia en el frontend
 
-Si `aiAvailable` es `false`, el frontend SHALL ocultar toda la funcionalidad. Si es `true` y no hay consentimiento, SHALL mostrar en los ajustes el texto que explica qué se envía y a quién antes de permitir activarlo. Con consentimiento, SHALL ofrecer "Sugerir con IA" sobre la selección de la galería, un indicador de progreso y una vista de revisión con las sugerencias, donde aceptar o descartar cada sugerencia completa, o todas a la vez.
+Si `aiAvailable` es `false`, el frontend SHALL ocultar toda la funcionalidad. Si es `true` y no hay consentimiento, SHALL mostrar en los ajustes el texto que explica qué se envía y a quién antes de permitir activarlo. Con consentimiento, SHALL ofrecer "Sugerir con IA" sobre la selección de la galería, un indicador de progreso y una vista de revisión con las sugerencias, donde aceptar o descartar cada sugerencia completa, o todas a la vez. Las sugerencias solo viven en esa vista.
 
 #### Scenario: Activación informada
 

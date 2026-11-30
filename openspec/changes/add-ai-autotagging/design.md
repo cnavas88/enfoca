@@ -42,11 +42,15 @@ Se envía: la miniatura (bytes JPEG de 400 px, sin EXIF) y la lista de nombres d
 
 ### Consentimiento
 
-`users.ai_consent_granted_at DATETIME(6) NULL` (nulo = sin consentimiento). `PUT /api/v1/me/ai-consent` con `{"enabled": true|false}`. Revocarlo borra las sugerencias pendientes del usuario. El texto de consentimiento se muestra en el frontend antes de activarlo.
+`users.ai_consent_granted_at DATETIME(6) NULL` (nulo = sin consentimiento). `PUT /api/v1/me/ai-consent` con `{"enabled": true|false}`. Revocarlo solo pone la columna a `NULL`: no hay nada guardado que borrar. El texto de consentimiento se muestra en el frontend antes de activarlo.
 
-### Sugerencias pendientes
+### Sugerencias efímeras
 
-Una fila por foto analizada. Volver a analizar una foto sustituye su sugerencia pendiente anterior. Aceptar aplica las etiquetas y la carpeta usando los mismos servicios de dominio que `tags` y `folders` (con todas sus comprobaciones de propietario y límites) y borra la sugerencia; descartar solo la borra. Borrar la foto borra su sugerencia (`ON DELETE CASCADE`).
+Las sugerencias **no se guardan**: `POST /api/v1/ai/suggestions` las devuelve en la respuesta y el frontend las muestra en la vista de revisión. Así no hay tabla de sugerencias, ni endpoints de listar, aceptar o descartar, ni sugerencias huérfanas cuando se borra o se modifica una foto.
+
+Aceptar se hace en el frontend con los endpoints que ya existen y que ya comprueban propietario y reglas: busca en `GET /api/v1/folders` la carpeta con el nombre sugerido (sin distinguir mayúsculas) o la crea con `POST /api/v1/folders` (si responde `409 folder_exists`, vuelve a leer la lista y usa la existente), y después llama a `POST /api/v1/photos/move` y `POST /api/v1/photos/tags`. Para «aceptar todas», agrupa las fotos por carpeta sugerida y hace una llamada de mover y otra de etiquetar por grupo. Descartar solo quita la sugerencia de la vista.
+
+Coste aceptado: si el usuario cierra la vista de revisión, pierde las sugerencias y tiene que pedirlas otra vez (y vuelven a contar en el límite diario). Aceptar deja de ser atómico: si falla una llamada a mitad, la foto puede quedar movida pero sin etiquetas, y el usuario puede reintentar (etiquetar y mover son idempotentes).
 
 ### Límite diario
 
@@ -59,33 +63,14 @@ Sigue las convenciones del modelo de datos de `add-photo-library-core`: UUIDv7 `
 | Tabla | Columnas | Restricciones e índices |
 |---|---|---|
 | `users` | + `ai_consent_granted_at DATETIME(6) NULL` (nulo = sin consentimiento) | |
-| `ai_suggestions` | `owner_id`, `photo_id`, `suggested_tags JSON` (array de 0 a 5 nombres), `suggested_folder_name VARCHAR(60) NULL`, `model_name VARCHAR(64)` (configurable, por eso no es `ENUM`) | `uq_ai_suggestions_photo_id` (una pendiente por foto; analizar de nuevo la sustituye con `INSERT … ON DUPLICATE KEY UPDATE`), `fk_ai_suggestions_photo (owner_id, photo_id) → photos(owner_id, id) ON DELETE CASCADE` (su índice sirve para listar las del usuario); CHECK: JSON array de como mucho 5 elementos |
 | `ai_daily_usage` | `owner_id → users ON DELETE RESTRICT`, `usage_date DATE` (día natural UTC), `analyzed_photo_count SMALLINT UNSIGNED` | `uq_ai_daily_usage_owner_date (owner_id, usage_date)`; CHECK `analyzed_photo_count <= 100` |
 
 Decisiones de normalización:
-- **`suggested_tags JSON` incumple la 1FN a propósito.** La sugerencia es efímera, se lee y escribe entera, nunca se busca por etiqueta y tiene como máximo 5 elementos. Una tabla hija solo añadiría escrituras y joins. Se blinda con `CHECK`, y las etiquetas se validan con las reglas de `tags` al aceptar.
-- **`suggested_folder_name` guarda el nombre, no una FK**, porque la carpeta sugerida puede no existir todavía. Al aceptar se busca por nombre en ese momento y, si no existe, se crea. Si el usuario renombró la carpeta mientras tanto, se crea una con el nombre sugerido.
-- **`owner_id` en `ai_suggestions`** es la misma desnormalización deliberada que en `photo_tags`: garantiza en la BD que la sugerencia pertenece al dueño de la foto.
 - **`ai_daily_usage` es un contador agregado.** El `CHECK <= 100` hace que el incremento atómico (`INSERT … ON DUPLICATE KEY UPDATE analyzed_photo_count = analyzed_photo_count + n`) falle si se superaría el límite, así que ni dos peticiones simultáneas pueden pasarse del límite diario.
 
 ```sql
 -- 0003_ai.up.sql
-ALTER TABLE users ADD COLUMN ai_consent_granted_at DATETIME(6) NULL AFTER email_verified_at;
-
-CREATE TABLE ai_suggestions (
-  id                    BINARY(16)  NOT NULL,
-  owner_id              BINARY(16)  NOT NULL,
-  photo_id              BINARY(16)  NOT NULL,
-  suggested_tags        JSON        NOT NULL,
-  suggested_folder_name VARCHAR(60) NULL,
-  model_name            VARCHAR(64) NOT NULL,
-  created_at            DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
-  updated_at            DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
-  PRIMARY KEY (id),
-  UNIQUE KEY uq_ai_suggestions_photo_id (photo_id),
-  CONSTRAINT fk_ai_suggestions_photo FOREIGN KEY (owner_id, photo_id) REFERENCES photos (owner_id, id) ON DELETE CASCADE,
-  CONSTRAINT chk_ai_suggestions_tags CHECK (JSON_TYPE(suggested_tags) = 'ARRAY' AND JSON_LENGTH(suggested_tags) <= 5)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_ci;
+ALTER TABLE users ADD COLUMN ai_consent_granted_at DATETIME(6) NULL AFTER password_hash;
 
 CREATE TABLE ai_daily_usage (
   id                   BINARY(16)        NOT NULL,
@@ -102,7 +87,6 @@ CREATE TABLE ai_daily_usage (
 
 -- 0003_ai.down.sql
 DROP TABLE ai_daily_usage;
-DROP TABLE ai_suggestions;
 ALTER TABLE users DROP COLUMN ai_consent_granted_at;
 ```
 
@@ -114,6 +98,7 @@ Migración `0003_ai.up.sql` / `.down.sql`.
 - **Etiquetas inadecuadas o alucinadas** → nunca se aplican sin revisión; las reglas de validación descartan formatos raros.
 - **Latencia de 10–20 s con 20 fotos** → indicador de progreso en el frontend; resultados por foto (una que falla no tumba las demás).
 - **Coste** → límite diario por usuario y modelo configurable.
+- **El límite diario cuenta también las fotos que fallan** en el proveedor (el contador se incrementa antes de llamar a la API) → aceptable: simplifica el control y el caso es raro.
 
 ## Migration Plan
 

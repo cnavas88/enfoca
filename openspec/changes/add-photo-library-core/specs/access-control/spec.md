@@ -1,6 +1,6 @@
 ## Purpose
 
-Garantiza la promesa central de Enfoca: **cada usuario solo puede ver, descargar, modificar o borrar lo que él mismo ha subido o creado**. Define las fronteras entre usuarios que todas las demás capabilities (fotos, etiquetas, carpetas y las futuras de IA y borrosas) deben respetar, cómo se entregan las imágenes sin exponerlas y las protecciones web transversales.
+Garantiza la promesa central de Enfoca: **cada usuario solo puede ver, descargar, modificar o borrar lo que él mismo ha subido o creado**. Define una sola vez las fronteras entre usuarios que todas las demás capabilities (fotos, etiquetas, carpetas y las futuras de IA y borrosas) deben respetar —por eso las demás specs no repiten el escenario «otro usuario recibe 404»—, cómo se entregan las imágenes sin exponerlas y las protecciones web transversales.
 
 ## ADDED Requirements
 
@@ -43,7 +43,7 @@ Todo listado (galería de fotos, etiquetas, carpetas y sus recuentos) SHALL incl
 
 ### Requirement: Las imágenes solo se entregan a su propietario
 
-Los ficheros originales y las miniaturas SHALL servirse únicamente a través de `GET /api/v1/photos/{id}/original` y `GET /api/v1/photos/{id}/thumbnail`, que exigen sesión y comprueban el propietario. No SHALL existir ninguna ruta estática, URL pública ni URL predecible que dé acceso a un fichero de imagen. Las respuestas de imagen SHALL llevar `Cache-Control: private, no-store` y `X-Content-Type-Options: nosniff`. Los ficheros SHALL guardarse en disco con un nombre aleatorio, nunca con el nombre original ni con el ID de usuario.
+Los ficheros originales y las miniaturas SHALL servirse únicamente a través de `GET /api/v1/photos/{id}/original` y `GET /api/v1/photos/{id}/thumbnail`, que exigen sesión y comprueban el propietario. No SHALL existir ninguna ruta estática, URL pública ni URL predecible que dé acceso a un fichero de imagen. Las respuestas de imagen SHALL llevar `X-Content-Type-Options: nosniff` y `Cache-Control: private, no-store` en el original o `Cache-Control: private, max-age=86400` en la miniatura (que nunca cambia para un mismo ID; `private` impide que la guarden proxies compartidos). Los ficheros SHALL guardarse en disco con un nombre aleatorio, nunca con el nombre original ni con el ID de usuario.
 
 #### Scenario: Descargar el original de otro usuario
 
@@ -58,7 +58,7 @@ Los ficheros originales y las miniaturas SHALL servirse únicamente a través de
 #### Scenario: Cabeceras de la imagen propia
 
 - **WHEN** Ada descarga la miniatura de su foto
-- **THEN** la respuesta es `200` con `Content-Type: image/jpeg`, `Cache-Control: private, no-store` y `X-Content-Type-Options: nosniff`
+- **THEN** la respuesta es `200` con `Content-Type: image/jpeg`, `Cache-Control: private, max-age=86400` y `X-Content-Type-Options: nosniff`, y la del original lleva `Cache-Control: private, no-store`
 
 ### Requirement: Las operaciones en bloque son todo o nada
 
@@ -103,7 +103,7 @@ Todas las respuestas del backend SHALL incluir `Content-Security-Policy` que al 
 
 ### Requirement: Los logs no contienen secretos ni datos de imagen
 
-El sistema SHALL NOT escribir en los logs contraseñas, tokens de sesión, tokens de email, valores de cookies, cabeceras `Cookie`/`Set-Cookie` ni contenido de ficheros de imagen. Los logs de petición SHALL registrar método, ruta (sin query de tokens), código de estado, duración e ID de usuario.
+El sistema SHALL NOT escribir en los logs contraseñas, tokens de sesión, valores de cookies, cabeceras `Cookie`/`Set-Cookie` ni contenido de ficheros de imagen. Los logs de petición SHALL registrar método, ruta, código de estado, duración e ID de usuario.
 
 #### Scenario: Login fallido en los logs
 
@@ -112,9 +112,9 @@ El sistema SHALL NOT escribir en los logs contraseñas, tokens de sesión, token
 
 ### Requirement: Batería de tests de aislamiento
 
-El proyecto SHALL incluir una suite automática de tests de integración que cree dos usuarios (A y B), dé a A al menos una foto, etiqueta y carpeta, y verifique que B recibe `404` (o un listado sin datos de A) en **cada** endpoint que acepta un ID o devuelve un listado. La suite SHALL ejecutarse en CI y un fallo SHALL bloquear el merge.
+El proyecto SHALL incluir una suite automática de tests de integración que cree dos usuarios (A y B), dé a A al menos una foto, etiqueta y carpeta, y verifique que B recibe `404` (o un listado sin datos de A) en **cada** endpoint que acepta un ID o devuelve un listado. La suite SHALL ejecutarse en CI y un fallo SHALL bloquear el merge. Todo endpoint nuevo que acepte un ID o devuelva un listado SHALL añadirse a la suite en el mismo pull request.
 
-#### Scenario: Endpoint nuevo sin cubrir
+#### Scenario: Usuario B frente a los datos de A
 
-- **WHEN** se añade un endpoint que recibe un ID de foto y no se incluye en la suite de aislamiento
-- **THEN** el test que compara la lista de rutas registradas en el router con las rutas cubiertas por la suite falla en CI
+- **WHEN** la suite recorre todos los endpoints con ID o listado autenticada como B
+- **THEN** cada endpoint con un ID de A responde `404` y cada listado de B no contiene ningún dato de A
