@@ -1,0 +1,1043 @@
+openapi: 3.1.0
+info:
+  title: Enfoca API
+  version: 1.0.0
+  summary: Gestor privado de fotografías.
+  description: |
+    Contrato completo de la API de Enfoca. La fuente de verdad son las specs de OpenSpec
+    (`openspec/changes/*/specs/`); cada operación cita la capability y el requisito del que sale.
+    Si una spec cambia, este fichero se actualiza en el mismo cambio.
+
+    Reglas comunes (`AGENTS.md` §4 y spec `access-control`):
+    - Todo es JSON (`application/json; charset=utf-8`), incluidos todos los errores, salvo la subida
+      de fotos (`multipart/form-data`) y la entrega de imágenes (bytes).
+    - Campos en `camelCase`, fechas ISO-8601 en UTC, IDs UUID en texto.
+    - El propietario sale solo de la sesión: cualquier `ownerId`, `userId` o campo parecido que
+      llegue en la petición se ignora.
+    - Un recurso de otro usuario responde `404 not_found`, con el mismo cuerpo que uno que no
+      existe. Nunca `403`.
+    - Las operaciones en bloque son todo o nada: si un ID no existe o es ajeno, `404` y no se
+      modifica nada.
+    - Los `POST/PUT/PATCH/DELETE` con una cabecera `Origin` distinta de `APP_BASE_URL` reciben
+      `403 forbidden_origin`.
+    - Todas las respuestas llevan `Content-Security-Policy` (`default-src 'self'`,
+      `frame-ancestors 'none'`), `X-Content-Type-Options: nosniff` y `Referrer-Policy: same-origin`.
+
+    Las operaciones y los campos marcados como «Change add-blur-detection» o «Change
+    add-ai-autotagging» pertenecen a los changes opcionales.
+servers:
+  - url: /api/v1
+security:
+  - sessionCookie: []
+tags:
+  - name: auth
+    description: Registro, inicio y cierre de sesión (spec `auth`).
+  - name: photos
+    description: Subida, galería, detalle, entrega y borrado de fotos (specs `photos` y `blur-detection`).
+  - name: tags
+    description: Etiquetas privadas de cada usuario (spec `tags`).
+  - name: folders
+    description: Carpetas de un solo nivel (spec `folders`).
+  - name: ai-tagging
+    description: "Change add-ai-autotagging: sugerencias de etiquetas y carpeta con IA."
+
+paths:
+  # ───────────────────────────── auth ─────────────────────────────
+  /auth/register:
+    post:
+      tags: [auth]
+      operationId: register
+      summary: Crear una cuenta e iniciar sesión
+      description: |
+        Normaliza el email (sin espacios en los extremos y en minúsculas), guarda la contraseña solo
+        como hash argon2id y abre una sesión nueva. La contraseña tiene entre 12 y 128 caracteres y
+        no puede ser igual al email.
+        Spec: auth / Registro de una cuenta; Validación de los datos de registro.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Credentials" }
+            example: { email: " Ada@Example.com ", password: correcto-caballo-bateria }
+      responses:
+        "201":
+          description: Cuenta creada y sesión iniciada. El token solo viaja en la cookie.
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetSessionCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserEnvelope" }
+              example:
+                user: { id: 0193a5c2-7f1e-7c3a-9d41-2b6f0e8a1c55, email: ada@example.com, createdAt: "2026-11-30T10:15:00Z" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409":
+          description: El email ya tiene cuenta (`email_taken`). No se emite cookie y la cuenta existente no cambia.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: email_taken, message: Ya existe una cuenta con ese email } }
+        "422":
+          description: Datos no válidos (reglas `email`, `max_length`, `min_length`, `not_equal_email`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error:
+                  code: validation_failed
+                  message: Revisa los datos del formulario
+                  fields: [{ field: password, rule: min_length }]
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Iniciar sesión
+      description: |
+        Cada login crea una sesión nueva con un token nuevo. Un email que no existe y una contraseña
+        incorrecta reciben la misma respuesta. Con 5 fallos para un email en los últimos 15 minutos,
+        responde `429` sin comprobar la contraseña.
+        Spec: auth / Inicio de sesión; Protección frente a fuerza bruta.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Credentials" }
+            example: { email: ada@example.com, password: correcto-caballo-bateria }
+      responses:
+        "200":
+          description: Sesión iniciada.
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/SetSessionCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserEnvelope" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401":
+          description: Credenciales incorrectas (`invalid_credentials`). No se emite cookie.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: invalid_credentials, message: Email o contraseña incorrectos } }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429":
+          description: Demasiados intentos fallidos (`too_many_attempts`).
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: too_many_attempts, message: Demasiados intentos. Vuelve a intentarlo más tarde } }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Cerrar la sesión actual
+      description: |
+        Borra la sesión de la BD. A partir de ese momento el token antiguo se rechaza.
+        Spec: auth / Cierre de sesión.
+      responses:
+        "204":
+          description: Sesión cerrada. Se envía la cookie vacía y caducada.
+          headers:
+            Set-Cookie:
+              description: Cookie de sesión vacía y caducada.
+              schema: { type: string }
+              example: enfoca_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+
+  /me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      summary: Usuario de la sesión actual
+      description: |
+        El frontend lo usa para saber si hay sesión. Las sesiones caducan 30 días después de crearse.
+        Spec: auth / Sesión segura con cookie opaca; ai-tagging / Consentimiento explícito y revocable.
+      responses:
+        "200":
+          description: Sesión válida.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  aiConsent:
+                    type: boolean
+                    description: "Change add-ai-autotagging: el usuario ha activado la IA."
+                  aiAvailable:
+                    type: boolean
+                    description: "Change add-ai-autotagging: el servidor tiene configurada `ANTHROPIC_API_KEY`."
+              example:
+                user: { id: 0193a5c2-7f1e-7c3a-9d41-2b6f0e8a1c55, email: ada@example.com, createdAt: "2026-11-30T10:15:00Z" }
+                aiConsent: false
+                aiAvailable: true
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /me/ai-consent:
+    put:
+      tags: [ai-tagging]
+      operationId: setAiConsent
+      summary: Activar o revocar el consentimiento de IA
+      description: |
+        Change add-ai-autotagging. La IA está desactivada por defecto y el consentimiento es de cada
+        usuario. Revocarlo no deja nada que borrar, porque las sugerencias no se guardan.
+        Spec: ai-tagging / Consentimiento explícito y revocable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+            example: { enabled: true }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  # ───────────────────────────── photos ─────────────────────────────
+  /photos:
+    post:
+      tags: [photos]
+      operationId: uploadPhotos
+      summary: Subir entre 1 y 20 fotos
+      description: |
+        Cada fichero se valida por separado según su contenido real (JPEG, PNG o WebP), con un
+        máximo de 15 MB y de 50 megapíxeles; las dimensiones se leen antes de decodificar la imagen.
+        Se genera una miniatura sin metadatos y nunca se guarda el GPS. Las fotos aceptadas quedan a
+        nombre del usuario de la sesión y sin carpeta. Con el change add-blur-detection se calcula
+        además `blurScore`.
+        Spec: photos / Subida de una o varias fotos; Solo imágenes reales y de tamaño acotado;
+        Miniatura y metadatos sin datos sensibles; blur-detection / Puntuación de nitidez al subir.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items: { type: string, format: binary }
+      responses:
+        "207":
+          description: Un resultado por fichero, en el mismo orden. Las fotos válidas se guardan aunque otras se rechacen.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/UploadResult" }
+              example:
+                results:
+                  - filename: playa.jpg
+                    status: created
+                    photo:
+                      id: 0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f
+                      thumbnailUrl: /api/v1/photos/0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f/thumbnail
+                      width: 4032
+                      height: 3024
+                      takenAt: "2026-08-14T19:02:11Z"
+                      uploadedAt: "2026-11-30T10:16:02Z"
+                      blurScore: 412.7
+                      isBlurry: false
+                  - filename: foto.jpg
+                    status: rejected
+                    error: { code: unsupported_type, message: Solo se admiten JPEG, PNG y WebP }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "413":
+          description: La petición completa supera 310 MB.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: request_too_large, message: La petición es demasiado grande } }
+        "422":
+          description: Ningún fichero, o más de 20 (`too_many_files`). No se guarda ninguno.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: too_many_files, message: Como máximo 20 fotos por subida } }
+
+    get:
+      tags: [photos]
+      operationId: listPhotos
+      summary: Galería del usuario, paginada y filtrable
+      description: |
+        Solo devuelve fotos del usuario de la sesión. Por defecto, de la más reciente a la más
+        antigua según la fecha de captura (o de subida si no hay), en páginas de 50 con un cursor
+        opaco. Todos los filtros se pueden combinar. Un `folder` o `tags` con un ID que no existe o
+        es ajeno responde `404`.
+        Spec: photos / Galería paginada con filtros; access-control / Los listados solo contienen
+        datos propios; blur-detection / Filtro de fotos borrosas en la galería; Ordenar por nitidez.
+      parameters:
+        - name: cursor
+          in: query
+          description: El `nextCursor` de la página anterior.
+          schema: { type: string }
+        - name: folder
+          in: query
+          description: ID de una carpeta propia, o `none` para las fotos sin carpeta.
+          schema:
+            type: string
+            pattern: "^(none|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        - name: tags
+          in: query
+          description: IDs de etiquetas propias separados por comas. Devuelve las fotos que tienen TODAS esas etiquetas.
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            items: { type: string, format: uuid }
+        - name: blurry
+          in: query
+          description: "Change add-blur-detection: solo las fotos con `isBlurry: true`. Cualquier otro valor → 422."
+          schema: { type: string, enum: ["true"] }
+        - name: sort
+          in: query
+          description: "`sharpness` (change add-blur-detection) ordena de mayor a menor `blurScore`, con los nulos al final. Cualquier otro valor → 422."
+          schema: { type: string, enum: [date, sharpness], default: date }
+      responses:
+        "200":
+          description: Una página de resultados.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items: { $ref: "#/components/schemas/PhotoSummary" }
+                  nextCursor: { type: [string, "null"] }
+              example: { items: [], nextCursor: null }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: Parámetro no válido (`cursor`, `folder`, `tags`, `blurry` o `sort`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error:
+                  code: validation_failed
+                  message: Parámetros no válidos
+                  fields: [{ field: sort, rule: enum }]
+
+  /photos/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [photos]
+      operationId: getPhoto
+      summary: Detalle de una foto
+      description: |
+        Spec: photos / Detalle de una foto; access-control / Un recurso ajeno es indistinguible de uno
+        inexistente; blur-detection / Nitidez visible en la API.
+      responses:
+        "200":
+          description: Detalle de la foto.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PhotoDetail" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [photos]
+      operationId: deletePhoto
+      summary: Borrar una foto
+      description: |
+        El borrado es definitivo: elimina el registro, sus asociaciones con etiquetas, el original y
+        la miniatura.
+        Spec: photos / Borrado de fotos.
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /photos/{id}/original:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [photos]
+      operationId: getPhotoOriginal
+      summary: Descargar el fichero original
+      description: |
+        Es el fichero tal como se subió, byte a byte. Solo se entrega a su propietario.
+        Spec: photos / Descarga del original y de la miniatura; access-control / Las imágenes solo se
+        entregan a su propietario.
+      responses:
+        "200":
+          description: Bytes del original, con el `Content-Type` del tipo validado en la subida.
+          headers:
+            Content-Disposition:
+              description: Nombre original saneado (sin rutas, comillas ni caracteres de control).
+              schema: { type: string }
+              example: inline; filename="vacaciones 2025.jpg"
+            Cache-Control:
+              schema: { type: string, const: "private, no-store" }
+            X-Content-Type-Options:
+              schema: { type: string, const: nosniff }
+          content:
+            image/jpeg: { schema: { type: string, contentMediaType: image/jpeg } }
+            image/png: { schema: { type: string, contentMediaType: image/png } }
+            image/webp: { schema: { type: string, contentMediaType: image/webp } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /photos/{id}/thumbnail:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [photos]
+      operationId: getPhotoThumbnail
+      summary: Descargar la miniatura
+      description: |
+        Es un JPEG de 400 px de lado largo, sin metadatos. Para un mismo ID nunca cambia, así que se
+        puede guardar en la caché privada del navegador.
+        Spec: photos / Descarga del original y de la miniatura; access-control / Las imágenes solo se
+        entregan a su propietario.
+      responses:
+        "200":
+          description: Bytes de la miniatura.
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+              example: inline; filename="vacaciones 2025.jpg"
+            Cache-Control:
+              schema: { type: string, const: "private, max-age=86400" }
+            X-Content-Type-Options:
+              schema: { type: string, const: nosniff }
+          content:
+            image/jpeg: { schema: { type: string, contentMediaType: image/jpeg } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /photos/bulk-delete:
+    post:
+      tags: [photos]
+      operationId: bulkDeletePhotos
+      summary: Borrar varias fotos (todo o nada)
+      description: |
+        Si un ID no existe o es ajeno, responde `404` y no borra ninguna foto.
+        Spec: photos / Borrado de fotos; access-control / Las operaciones en bloque son todo o nada.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { $ref: "#/components/schemas/IdList" }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /photos/tags:
+    post:
+      tags: [tags]
+      operationId: tagPhotos
+      summary: Añadir etiquetas a una o varias fotos
+      description: |
+        Normaliza los nombres (sin espacios en los extremos, espacios internos repetidos reducidos a
+        uno y en minúsculas). Crea las etiquetas que el usuario no tenía y reutiliza las que ya
+        tenía. Añadir una etiqueta que la foto ya tiene no cambia nada. Si un `photoId` no existe o
+        es ajeno, responde `404` sin aplicar nada.
+        Spec: tags / Normalización y validez del nombre; Las etiquetas son únicas por usuario y se
+        crean al usarlas; Asignar etiquetas a una o varias fotos.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [photoIds, tags]
+              properties:
+                photoIds: { $ref: "#/components/schemas/IdList" }
+                tags:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items: { type: string, description: "Tras normalizar: de 1 a 40 caracteres; solo letras, dígitos, espacio, `-` y `_`." }
+            example: { photoIds: [0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f], tags: [vacaciones, "2025"] }
+      responses:
+        "200":
+          description: Etiquetas resultantes.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TagRef" }
+              example:
+                - { id: 0193a5e1-0000-7000-8000-000000000001, name: vacaciones }
+                - { id: 0193a5e1-0000-7000-8000-000000000002, name: "2025" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: Nombre de etiqueta no válido (`tag_name`) o listas fuera de rango.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example:
+                error:
+                  code: validation_failed
+                  message: Nombre de etiqueta no válido
+                  fields: [{ field: tags, rule: tag_name }]
+
+  /photos/untag:
+    post:
+      tags: [tags]
+      operationId: untagPhotos
+      summary: Quitar etiquetas de una o varias fotos
+      description: |
+        Quitar una etiqueta que la foto no tiene no cambia nada. La etiqueta sigue existiendo aunque
+        se quede sin fotos. Si un ID de foto o de etiqueta no existe o es ajeno, responde `404` sin
+        aplicar nada.
+        Spec: tags / Quitar etiquetas de una o varias fotos.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [photoIds, tagIds]
+              properties:
+                photoIds: { $ref: "#/components/schemas/IdList" }
+                tagIds: { $ref: "#/components/schemas/IdList" }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /photos/move:
+    post:
+      tags: [folders]
+      operationId: movePhotos
+      summary: Mover fotos a una carpeta o sacarlas de ella
+      description: |
+        Con `folderId: null` las fotos quedan sin carpeta. Si una foto o la carpeta no existe o es
+        ajena, responde `404` sin mover nada.
+        Spec: folders / Mover fotos a una carpeta; access-control / No se pueden mezclar recursos de
+        distintos usuarios.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [photoIds, folderId]
+              properties:
+                photoIds: { $ref: "#/components/schemas/IdList" }
+                folderId: { type: [string, "null"], format: uuid }
+            example: { photoIds: [0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f], folderId: null }
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  # ───────────────────────────── tags ─────────────────────────────
+  /tags:
+    get:
+      tags: [tags]
+      operationId: listTags
+      summary: Etiquetas del usuario con su recuento
+      description: |
+        Ordenadas por nombre. El recuento solo cuenta fotos propias.
+        Spec: tags / Listado de etiquetas con recuento; access-control / Los listados solo contienen
+        datos propios.
+      responses:
+        "200":
+          description: Lista de etiquetas.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Tag" }
+              example:
+                - { id: 0193a5e1-0000-7000-8000-000000000003, name: montaña, photoCount: 0 }
+                - { id: 0193a5e1-0000-7000-8000-000000000004, name: playa, photoCount: 3 }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /tags/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    delete:
+      tags: [tags]
+      operationId: deleteTag
+      summary: Borrar una etiqueta
+      description: |
+        La quita de todas las fotos del usuario sin borrar ninguna foto.
+        Spec: tags / Borrar una etiqueta.
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ───────────────────────────── folders ─────────────────────────────
+  /folders:
+    get:
+      tags: [folders]
+      operationId: listFolders
+      summary: Carpetas del usuario y fotos sin carpeta
+      description: |
+        Ordenadas por nombre, cada una con su número de fotos.
+        Spec: folders / Listar carpetas.
+      responses:
+        "200":
+          description: Carpetas y número de fotos sin carpeta.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [folders, unfiledCount]
+                properties:
+                  folders:
+                    type: array
+                    items: { $ref: "#/components/schemas/Folder" }
+                  unfiledCount: { type: integer, minimum: 0 }
+              example:
+                folders:
+                  - { id: 0193a5d0-0000-7000-8000-000000000001, name: Familia, photoCount: 4, createdAt: "2026-11-30T10:20:00Z" }
+                  - { id: 0193a5d0-0000-7000-8000-000000000002, name: Viajes, photoCount: 10, createdAt: "2026-11-30T10:21:00Z" }
+                unfiledCount: 6
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    post:
+      tags: [folders]
+      operationId: createFolder
+      summary: Crear una carpeta
+      description: |
+        Se quitan los espacios de los extremos del nombre. El nombre no se puede repetir en el mismo
+        usuario, sin distinguir mayúsculas. Cualquier `ownerId` del cuerpo se ignora.
+        Spec: folders / Crear una carpeta; Nombres únicos por usuario; access-control / Todo dato de
+        usuario tiene un propietario.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FolderInput" }
+            example: { name: "  Viajes " }
+      responses:
+        "201":
+          description: Carpeta creada.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Folder" }
+              example: { id: 0193a5d0-0000-7000-8000-000000000002, name: Viajes, photoCount: 0, createdAt: "2026-11-30T10:21:00Z" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "409": { $ref: "#/components/responses/FolderExists" }
+        "422": { $ref: "#/components/responses/InvalidFolderName" }
+
+  /folders/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [folders]
+      operationId: renameFolder
+      summary: Renombrar una carpeta
+      description: |
+        Aplica las mismas reglas de validez y unicidad que al crearla.
+        Spec: folders / Renombrar una carpeta.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FolderInput" }
+            example: { name: Viajes 2025 }
+      responses:
+        "200":
+          description: Carpeta actualizada.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Folder" }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/FolderExists" }
+        "422": { $ref: "#/components/responses/InvalidFolderName" }
+    delete:
+      tags: [folders]
+      operationId: deleteFolder
+      summary: Borrar una carpeta sin perder sus fotos
+      description: |
+        Las fotos que contenía pasan a estar sin carpeta; no se borra ninguna.
+        Spec: folders / Borrar una carpeta sin perder fotos.
+      responses:
+        "204": { $ref: "#/components/responses/NoContent" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ForbiddenOrigin" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  # ───────────────────────────── ai-tagging ─────────────────────────────
+  /ai/suggestions:
+    post:
+      tags: [ai-tagging]
+      operationId: suggestTags
+      summary: Pedir sugerencias de etiquetas y carpeta para 1–20 fotos
+      description: |
+        Change add-ai-autotagging. Exige consentimiento. Solo se envían al proveedor la miniatura sin
+        metadatos y los nombres de las carpetas del usuario. Las sugerencias no se guardan ni se
+        aplican: el frontend las acepta con `POST /folders`, `POST /photos/move` y
+        `POST /photos/tags`. Si una foto no existe o es ajena, responde `404` y no analiza ninguna.
+        El límite es de 100 fotos analizadas por día (UTC) y por usuario.
+        Spec: ai-tagging / Pedir sugerencias para fotos propias; Envío mínimo de datos al proveedor;
+        Contenido permitido en las sugerencias; Límite diario de uso.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [photoIds]
+              properties:
+                photoIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  uniqueItems: true
+                  items: { type: string, format: uuid }
+      responses:
+        "207":
+          description: Un resultado por foto. Si el proveedor falla en una foto, las demás no se ven afectadas.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/SuggestionResult" }
+              example:
+                results:
+                  - photoId: 0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f
+                    status: suggested
+                    suggestion: { tags: [playa, mar, atardecer], folder: Playas }
+                  - photoId: 0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e10
+                    status: failed
+                    error: { code: ai_unavailable, message: El servicio de IA no está disponible }
+        "400": { $ref: "#/components/responses/MalformedJson" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: El usuario no ha dado su consentimiento (`ai_consent_required`) o el origen no está permitido (`forbidden_origin`). No se envía nada al proveedor.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: ai_consent_required, message: Activa la IA en los ajustes para pedir sugerencias } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429":
+          description: La petición superaría el límite diario (`ai_daily_limit`). Se rechaza entera.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: ai_daily_limit, message: Has alcanzado el límite diario de análisis } }
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: enfoca_session
+      description: |
+        Token opaco de 32 bytes con los atributos `HttpOnly`, `Secure`, `SameSite=Lax` y `Path=/`.
+        Caduca a los 30 días. En la BD solo se guarda su SHA-256 y nunca aparece en un cuerpo de
+        respuesta.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      description: UUID del recurso. Si es de otro usuario, la respuesta es la misma que si no existiera (`404`).
+      schema: { type: string, format: uuid }
+
+  headers:
+    SetSessionCookie:
+      description: Cookie de sesión nueva. Cada registro o login crea un token nuevo.
+      schema: { type: string }
+      example: enfoca_session=<token>; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000
+    RetryAfter:
+      description: Segundos que hay que esperar antes de volver a intentarlo.
+      schema: { type: integer, minimum: 1 }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, description: "Código en snake_case, estable para el frontend.", example: not_found }
+            message: { type: string }
+            fields:
+              type: array
+              items:
+                type: object
+                required: [field, rule]
+                properties:
+                  field: { type: string, example: password }
+                  rule: { type: string, example: min_length }
+
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, maxLength: 254, description: "Formato `_@_`. Se normaliza (sin espacios en los extremos y en minúsculas) antes de validar y guardar." }
+        password: { type: string, minLength: 12, maxLength: 128, description: Distinta del email. }
+
+    User:
+      type: object
+      required: [id, email, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        createdAt: { type: string, format: date-time }
+
+    UserEnvelope:
+      type: object
+      required: [user]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+
+    IdList:
+      type: array
+      minItems: 1
+      maxItems: 100
+      uniqueItems: true
+      items: { type: string, format: uuid }
+
+    PhotoSummary:
+      type: object
+      required: [id, thumbnailUrl, width, height, takenAt, uploadedAt]
+      properties:
+        id: { type: string, format: uuid }
+        thumbnailUrl: { type: string, example: /api/v1/photos/0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f/thumbnail }
+        width: { type: integer, minimum: 1 }
+        height: { type: integer, minimum: 1 }
+        takenAt: { type: [string, "null"], format: date-time, description: Fecha EXIF de captura; null si no hay. }
+        uploadedAt: { type: string, format: date-time }
+        blurScore: { type: [number, "null"], minimum: 0, description: "Change add-blur-detection: varianza del Laplaciano; null si el cálculo falló." }
+        isBlurry: { type: boolean, description: "Change add-blur-detection: `blurScore < BLUR_THRESHOLD`, calculado al consultar." }
+
+    PhotoDetail:
+      type: object
+      required: [id, originalFilename, mimeType, sizeBytes, width, height, takenAt, uploadedAt, folder, tags, thumbnailUrl, originalUrl]
+      properties:
+        id: { type: string, format: uuid }
+        originalFilename: { type: string, maxLength: 255, description: Saneado; solo para mostrar. }
+        mimeType: { type: string, enum: [image/jpeg, image/png, image/webp] }
+        sizeBytes: { type: integer, minimum: 1, maximum: 15728640 }
+        width: { type: integer, minimum: 1 }
+        height: { type: integer, minimum: 1 }
+        takenAt: { type: [string, "null"], format: date-time }
+        uploadedAt: { type: string, format: date-time }
+        folder:
+          oneOf:
+            - $ref: "#/components/schemas/FolderRef"
+            - type: "null"
+        tags:
+          type: array
+          items: { $ref: "#/components/schemas/TagRef" }
+        thumbnailUrl: { type: string }
+        originalUrl: { type: string }
+        blurScore: { type: [number, "null"], minimum: 0, description: "Change add-blur-detection." }
+        isBlurry: { type: boolean, description: "Change add-blur-detection." }
+      example:
+        id: 0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f
+        originalFilename: vacaciones 2025.jpg
+        mimeType: image/jpeg
+        sizeBytes: 4194304
+        width: 4032
+        height: 3024
+        takenAt: "2026-08-14T19:02:11Z"
+        uploadedAt: "2026-11-30T10:16:02Z"
+        folder: { id: 0193a5d0-0000-7000-8000-000000000002, name: Viajes }
+        tags: [{ id: 0193a5e1-0000-7000-8000-000000000004, name: playa }]
+        thumbnailUrl: /api/v1/photos/0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f/thumbnail
+        originalUrl: /api/v1/photos/0193a5c3-1a2b-7c3d-8e4f-5a6b7c8d9e0f/original
+        blurScore: 412.7
+        isBlurry: false
+
+    UploadResult:
+      oneOf:
+        - type: object
+          required: [filename, status, photo]
+          properties:
+            filename: { type: string }
+            status: { const: created }
+            photo: { $ref: "#/components/schemas/PhotoSummary" }
+        - type: object
+          required: [filename, status, error]
+          properties:
+            filename: { type: string }
+            status: { const: rejected }
+            error:
+              type: object
+              required: [code, message]
+              properties:
+                code: { type: string, enum: [unsupported_type, file_too_large, image_too_large, invalid_image] }
+                message: { type: string }
+
+    TagRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 40 }
+
+    Tag:
+      allOf:
+        - $ref: "#/components/schemas/TagRef"
+        - type: object
+          required: [photoCount]
+          properties:
+            photoCount: { type: integer, minimum: 0 }
+
+    FolderInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: "Sin espacios en los extremos, de 1 a 60 caracteres; sin `/`, `\\` ni caracteres de control."
+
+    FolderRef:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 60 }
+
+    Folder:
+      allOf:
+        - $ref: "#/components/schemas/FolderRef"
+        - type: object
+          required: [photoCount, createdAt]
+          properties:
+            photoCount: { type: integer, minimum: 0 }
+            createdAt: { type: string, format: date-time }
+
+    SuggestionResult:
+      description: "Change add-ai-autotagging."
+      oneOf:
+        - type: object
+          required: [photoId, status, suggestion]
+          properties:
+            photoId: { type: string, format: uuid }
+            status: { const: suggested }
+            suggestion:
+              type: object
+              required: [tags, folder]
+              properties:
+                tags:
+                  type: array
+                  maxItems: 5
+                  items: { type: string, description: Ya normalizada y validada con las reglas de `tags`. }
+                folder: { type: [string, "null"], description: "Nombre de una carpeta existente o nueva, validado con las reglas de `folders`." }
+        - type: object
+          required: [photoId, status, error]
+          properties:
+            photoId: { type: string, format: uuid }
+            status: { const: failed }
+            error:
+              type: object
+              required: [code, message]
+              properties:
+                code: { type: string, enum: [ai_unavailable] }
+                message: { type: string }
+
+  responses:
+    NoContent:
+      description: Operación completada, sin cuerpo.
+    MalformedJson:
+      description: JSON mal formado o cuerpo demasiado grande (`bad_request`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: bad_request, message: Petición mal formada } }
+    Unauthenticated:
+      description: Sin sesión, o con una sesión caducada o inventada (`unauthenticated`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: unauthenticated, message: Inicia sesión para continuar } }
+    ForbiddenOrigin:
+      description: Cabecera `Origin` distinta de la de la aplicación (`forbidden_origin`). Protección CSRF.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: forbidden_origin, message: Origen no permitido } }
+    NotFound:
+      description: No existe o es de otro usuario (`not_found`). Las dos respuestas son idénticas.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: not_found, message: No encontrado } }
+    ValidationError:
+      description: Datos no válidos (`validation_failed`), con un error por campo.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error:
+              code: validation_failed
+              message: Revisa los datos
+              fields: [{ field: photoIds, rule: max_items }]
+    FolderExists:
+      description: El usuario ya tiene una carpeta con ese nombre, sin distinguir mayúsculas (`folder_exists`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: { code: folder_exists, message: Ya tienes una carpeta con ese nombre } }
+    InvalidFolderName:
+      description: Nombre de carpeta no válido (`folder_name`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example:
+            error:
+              code: validation_failed
+              message: Nombre de carpeta no válido
+              fields: [{ field: name, rule: folder_name }]

@@ -8,6 +8,8 @@ Instrucciones para cualquier asistente de código (Claude Code las carga desde `
 |---|---|
 | Requisitos verificables (fuente de verdad) | `openspec/changes/*/specs/<capability>/spec.md` (al archivar: `openspec/specs/`) |
 | Diseño técnico, DDL, tareas con estimación | `openspec/changes/*/design.md`, `tasks.md` |
+| Contrato de la API (OpenAPI 3.1, derivado de las specs) | `docs/api/openapi.yaml` |
+| Diagramas C4 y decisiones de arquitectura (ADR) | `docs/arquitectura/` (un ADR nuevo por decisión que cambie; actualiza los diagramas en el mismo cambio) |
 | Historias de usuario (backlog con estado) | `docs/historias/` (índice y reglas en su `README.md`) |
 | Tickets de trabajo (uno por tarea de `tasks.md`) | `docs/tickets/` (índice, orden y definición de hecho en su `README.md`) |
 | Principios de seguridad y convenciones | `openspec/config.yaml` |

@@ -279,6 +279,31 @@ flowchart LR
 
 Las reglas de dependencias entre capas, el contrato JSON y las reglas de seguridad del frontend están en [`AGENTS.md`](AGENTS.md).
 
+#### Diagramas C4 y decisiones de arquitectura
+
+La arquitectura completa está documentada en [`docs/arquitectura/`](docs/arquitectura/README.md) con el **modelo C4**:
+
+| Nivel | Qué muestra |
+|---|---|
+| [1 · Contexto](docs/arquitectura/README.md#nivel-1--contexto-del-sistema) | El usuario, Enfoca y la API de Claude (solo con consentimiento). |
+| [2 · Contenedores](docs/arquitectura/README.md#nivel-2--contenedores) | Caddy, SPA, API REST, MySQL y el volumen de imágenes, con sus protocolos. |
+| [3 · Componentes de la API](docs/arquitectura/README.md#nivel-3--componentes-de-la-api-rest) | Las capas hexagonales, los ports y sus adaptadores, con un diagrama de secuencia de la subida. |
+| [3 · Componentes de la SPA](docs/arquitectura/README.md#nivel-3--componentes-de-la-spa) | Rutas, funcionalidades, validación previa y el cliente único de la API. |
+| [Despliegue](docs/arquitectura/README.md#despliegue) | Docker Compose en desarrollo, pruebas y CI. |
+
+Cada decisión está justificada en un **ADR** (contexto, decisión, alternativas descartadas y consecuencias) en [`docs/arquitectura/adr/`](docs/arquitectura/README.md#registro-de-decisiones-adr). Las principales:
+
+| ADR | Decisión | Por qué, en una línea |
+|---|---|---|
+| [0002](docs/arquitectura/adr/0002-spa-y-api-rest-en-el-mismo-origen.md) | Monolito: SPA + API REST JSON en el mismo origen | Lo más simple para 30 h; sin CORS y con la cookie en `SameSite=Lax`. |
+| [0003](docs/arquitectura/adr/0003-arquitectura-hexagonal-en-el-backend.md) | Hexagonal en Go con gorilla/mux | Núcleo probado con fakes en milisegundos, que es lo que hace viable el TDD. |
+| [0004](docs/arquitectura/adr/0004-sesion-con-cookie-opaca.md) | Cookie opaca + argon2id | Logout real, token inaccesible a JavaScript y BD sin tokens utilizables. |
+| [0007](docs/arquitectura/adr/0007-aislamiento-por-propietario.md) | Aislamiento por propietario en repositorio y esquema; lo ajeno es `404` | Imposible por construcción ver datos de otro usuario. |
+| [0008](docs/arquitectura/adr/0008-imagenes-en-disco-tras-storage.md) | Imágenes en disco tras `Storage`, solo por la API | Ninguna URL pública; cambiar a S3 es un adaptador nuevo. |
+| [0009](docs/arquitectura/adr/0009-subida-sincrona-en-la-peticion.md) | Subida síncrona, sin colas | Sin infraestructura extra; aceptable con pocos usuarios. |
+| [0013](docs/arquitectura/adr/0013-ia-con-claude-tras-un-port.md) | Claude tras un port, con consentimiento y sugerencias efímeras | Mínimo de datos a un tercero, nada sin revisar ni validar. |
+| [0016](docs/arquitectura/adr/0016-especificacion-y-tdd-guiado-por-escenarios.md) | OpenSpec + TDD guiado por escenarios con harness | El asistente de IA no puede escribir código sin un escenario y un test en rojo. |
+
 ### **2.2. Descripción de componentes principales:**
 
 > Describe los componentes más importantes, incluyendo la tecnología utilizada
@@ -347,6 +372,8 @@ Las reglas de dependencias entre capas, el contrato JSON y las reglas de segurid
 ```
 enfoca/
 ├── README.md              # Documentación del proyecto (esta plantilla)
+├── docs/arquitectura/     # Diagramas C4 y decisiones de arquitectura (ADR)
+├── docs/api/              # Contrato OpenAPI 3.1 de la API
 ├── docs/historias/        # Backlog de historias de usuario (una por fichero, con estado)
 ├── docs/tickets/          # Tickets de trabajo (uno por tarea de tasks.md, con estado)
 ├── prompts.md             # Registro de prompts usados con el asistente de IA
@@ -632,7 +659,7 @@ Relación 1:N opcional con `photos`. Al borrar una carpeta, sus fotos pasan a «
 
 > Si tu backend se comunica a través de API, describe los endpoints principales (máximo 3) en formato OpenAPI. Opcionalmente puedes añadir un ejemplo de petición y de respuesta para mayor claridad
 
-API REST bajo `/api/v1`. Todo es JSON (peticiones, respuestas y errores), salvo la subida de fotos (`multipart/form-data`) y la entrega de imágenes (bytes). La autenticación es una cookie de sesión `enfoca_session` (`HttpOnly`, `Secure`, `SameSite=Lax`). El mapa completo de endpoints está en el [`design.md` del core](openspec/changes/add-photo-library-core/design.md#mapa-de-endpoints).
+API REST bajo `/api/v1`. Todo es JSON (peticiones, respuestas y errores), salvo la subida de fotos (`multipart/form-data`) y la entrega de imágenes (bytes). La autenticación es una cookie de sesión `enfoca_session` (`HttpOnly`, `Secure`, `SameSite=Lax`). El mapa completo de endpoints está en el [`design.md` del core](openspec/changes/add-photo-library-core/design.md#mapa-de-endpoints) y el contrato OpenAPI completo, con las 22 operaciones, en [`docs/api/openapi.yaml`](docs/api/openapi.yaml).
 
 Los tres endpoints principales: **registro** (crea la cuenta y la sesión), **subida de fotos** (la operación con más reglas de seguridad) y **galería** (filtros, paginación y aislamiento entre usuarios).
 

@@ -263,7 +263,7 @@ La CI de GitHub Actions ejecuta exactamente esos mismos `make`, así que lo que 
 | `GET/POST /api/v1/folders` · `PATCH/DELETE /api/v1/folders/{id}` | Sí | folders |
 | `POST /api/v1/photos/move` | Sí | folders |
 
-La especificación OpenAPI detallada se escribe en la sección 4 del README.
+El contrato OpenAPI completo (todos los endpoints, también los de los changes opcionales) está en [`docs/api/openapi.yaml`](../../../docs/api/openapi.yaml); la sección 4 del README muestra los tres principales.
 
 ## Risks / Trade-offs
 
