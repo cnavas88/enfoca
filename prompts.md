@@ -20,23 +20,19 @@ Puedes añadir adicionalmente la conversación completa como link o archivo adju
 **Prompt 1:**
 
 ```
-Entrega 1 — Documentación técnica (0% código): Configuración inicial de tu Readme.md y Prompts.md. Incluye: ficha del proyecto, descripción general (objetivo y funcionalidades), arquitectura (diagrama y componentes), modelo de datos, especificación de la API, historias de usuario y tickets de trabajo (backend, frontend y base de datos), stack tecnológico y registro inicial de prompts. Recibe feedback: mira qué revisamos en "Proceso de Feedback". Quiero hacer un proyecto sobre fotogradia simple, con las features imprescindiobles: registro, login, subida de imagenes, etiquetado de las mismas, ordenado en carpetas y una deseable que serian: ver cuales son borrosas y auto etiquetado y ordenado con IA dentro de la aplicacion. La aplicacion deberia de tener front end y backeand y deberia de estar hecha en un lenguje de golang que para mi es lo mas comodo el backeand, como front end javascript y me da igual el framework. Quiero primero al descripcion de que va a hacer ese proyecto: empecemos con la ficha del proyecto y la descripcion general con los objetivos y funcionalidades.
+Revisa toda la documentacion del proyecto que he escrito y dame propuestas de nuevas funcionalidades que se me escapen, temas de seguridad, si ves huecos por algun lado o si ves una descripcion del producto pobre e inacabada. La idea principal te la doy yo, tu solo tienes que analizar sin inventar nada. Lo que dice la descrpicion es la idea base de lo que se quiere hacer, a partir de hay vamos iterando.
 ```
-
-_Decisiones tomadas en la conversación:_ nombre del proyecto **Enfoca**; autoetiquetado con la API de visión de Claude (Anthropic); detección de fotos borrosas en Go sin IA (varianza del Laplaciano).
 
 **Prompt 2:**
 
 ```
-Haz de product owner, necesitaria un open spec muy trabajado, pero piensa que es todo para un proyecto de final de master de 30H, trawbajar primero en el open spec de lo obligatorio y despues a parte en las 2 features opcionales. La idea es tener unos requerimientos practicos, sencillos, pero fuertes, con medidas de seguridad (Ya que se manejan fotos de personas) como que nadie puede ver las fotos de otros, solo puedes ver lo que tu subas, etc.. etc... los boundaries y limites bien definidios entre usuarios. Un login y registro sencillo pero robusto y seguro. EMpieza con el open spec y escribelo. ves añadiendo tambien a la descripcion del priyecto lo que vamos haciendo
+Haz de product owner, necesitaria un open spec muy trabajado, un primer draft sobre la descripcion que he hecho antes para no tener que empezar de 0 con la especificacion del producto. Piensalo como si fueses un product owner experimentado.
 ```
-
-_Decisiones tomadas en la conversación:_ sesión con cookie opaca HttpOnly en lugar de JWT; entran en el MVP la verificación de email, la recuperación de contraseña y cerrar todas las sesiones; borrar la cuenta queda fuera de alcance. _Resultado:_ `openspec/` con 3 changes (`add-photo-library-core`, `add-blur-detection`, `add-ai-autotagging`), validados con `openspec validate --strict`, y el README actualizado (seguridad y privacidad, metodología OpenSpec, stack).
 
 **Prompt 3:**
 
 ```
-La descripcion del proyecto no esta igual que la spec, falta toda la parte del login, revisalo todo y dame una propuest,a haz como si fueses un product manager experto
+La descripcion del proyecto no esta igual que la spec, falta toda la parte del login, revisalo todo y dame una propuesta haz como si fueses un product manager experto
 ```
 
 _Contexto previo:_ en el prompt anterior («hayq que reducir los imprescindibles a 4») se agruparon las funcionalidades sin recortar alcance: cuenta y acceso, subida y galería, etiquetado y carpetas.
@@ -79,11 +75,6 @@ _Decisiones tomadas en la conversación:_ ciclo TDD clásico (suite de partida e
 
 **Prompt 1:**
 
-```
-mueve todo de enfoca-tmp a enfoca y utiliza las plantillas de readme y de promts del siguiente repositorio: https://github.com/LIDR-academy-temp/AI4Devs-finalproject
-```
-
-_Resultado:_ el contenido se movió al repositorio `enfoca` y el README y este fichero se reorganizaron sobre las plantillas oficiales del máster (el stack pasa a 2.2, la metodología OpenSpec a 2.3 y las medidas de seguridad a 2.5).
 
 **Prompt 2:**
 
